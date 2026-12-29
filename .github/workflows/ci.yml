@@ -1,0 +1,220 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: Go core (build, vet, unit + integration tests)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: foroushyar
+          POSTGRES_PASSWORD: foroushyar
+          POSTGRES_DB: foroushyar_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -p 5432 -U foroushyar -d foroushyar_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "These files are not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: |
+          go vet ./...
+          go vet -tags=integration ./...
+
+      - name: Unit tests
+        run: go test -race -count=1 ./...
+
+      # Cross-tenant isolation, tool-token auth, booking conflicts and web-chat
+      # idempotency against a real PostgreSQL + pgvector (Redis is miniredis).
+      - name: Integration tests
+        env:
+          TEST_DATABASE_URL: postgres://foroushyar:foroushyar@localhost:5432/foroushyar_test?sslmode=disable
+        run: |
+          set +e
+          go test -tags=integration -count=1 -v -run TestIntegration ./internal/api/ > integration.log 2>&1
+          status=$?
+          cat integration.log
+          if [ $status -ne 0 ]; then
+            # Surface the failing lines as a check annotation (public on the commit).
+            summary=$(grep -aE -- "--- FAIL|_test\.go:[0-9]+:|panic:|^FAIL" integration.log | tail -n 25 | head -c 3500)
+            summary=${summary//'%'/%25}
+            summary=${summary//$'\r'/%0D}
+            summary=${summary//$'\n'/%0A}
+            echo "::error title=Integration tests failed::${summary}"
+          fi
+          exit $status
+
+  agent:
+    name: Python agent (pytest + published evals)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            agent/requirements.txt
+            agent/requirements-dev.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Unit tests (includes the eval regression gate)
+        env:
+          INTERNAL_API_TOKEN: ci-internal-token
+          LLM_PROVIDER: mock
+          STT_PROVIDER: mock
+          APP_ENV: test
+        run: python -m pytest -q
+
+      - name: Published evaluation suite
+        run: python -m evals.run_evals
+
+      - name: Upload evaluation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-eval-report
+          path: |
+            agent/evals/REPORT.md
+            agent/evals/report.json
+          if-no-files-found: error
+
+  panel:
+    name: Panel (typecheck, tests, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: panel
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: panel/package-lock.json
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+      - name: Upload built panel
+        uses: actions/upload-artifact@v4
+        with:
+          name: panel-dist
+          path: panel/dist
+          if-no-files-found: error
+
+  contract:
+    name: OpenAPI contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate api/openapi.yaml
+        run: |
+          python -m pip install --quiet pyyaml
+          python - <<'PY'
+          import re, sys, yaml
+          text = open("api/openapi.yaml", encoding="utf-8").read()
+          doc = yaml.safe_load(text)
+          assert doc["openapi"].startswith("3."), "unexpected OpenAPI version"
+          refs = set(re.findall(r'\$ref: "#/components/([a-zA-Z]+)/([A-Za-z0-9_]+)"', text))
+          missing = [(k, n) for k, n in refs if n not in doc["components"].get(k, {})]
+          assert not missing, f"dangling $refs: {missing}"
+          for path, item in doc["paths"].items():
+              for method, op in item.items():
+                  if method in {"get", "post", "put", "patch", "delete"}:
+                      assert op.get("responses"), f"{method.upper()} {path} has no responses"
+          ops = sum(1 for p in doc["paths"].values() for m in p if m in {"get", "post", "put", "patch", "delete"})
+          print(f"contract ok: {len(doc['paths'])} paths, {ops} operations, {len(doc['components']['schemas'])} schemas")
+          PY
+
+  docker:
+    name: Docker Compose build
+    runs-on: ubuntu-latest
+    needs: [core, agent, panel, contract]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate compose file
+        run: docker compose config --quiet
+
+      - name: Build images
+        run: docker compose build
+
+      - name: Smoke-test the stack
+        run: |
+          docker compose up -d
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8080/readyz >/dev/null && curl -fsS http://localhost:8000/readyz >/dev/null && curl -fsS http://localhost:3000/ >/dev/null; then
+              echo "stack is up"
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS http://localhost:8080/healthz
+          curl -fsS http://localhost:8080/readyz
+          curl -fsS http://localhost:8000/readyz
+          curl -fsS http://localhost:3000/ | head -c 200
+          # Demo login seeded on first start (SEED_DEMO=true in compose).
+          curl -fsS -X POST http://localhost:8080/api/auth/login \
+            -H 'Content-Type: application/json' \
+            -d '{"email":"demo@foroushyar.ir","password":"Demo1234!"}' | head -c 200
+
+      - name: Compose logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail 200
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

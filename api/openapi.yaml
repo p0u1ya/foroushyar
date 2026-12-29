@@ -1,0 +1,1820 @@
+openapi: 3.0.3
+info:
+  title: ForoushYar API
+  version: 1.0.0
+  description: |
+    Contract for the ForoushYar multi-tenant sales & booking agent.
+
+    The document covers three surfaces that share one repository:
+
+    1. **Owner API** (`/api/*`, bearer = owner/operator session token) — used by the React panel.
+    2. **Internal tool API** (`/internal/tools/*`, bearer = short-lived per-run *tool token* issued by the core
+       to the Python agent) — every tool is authenticated, rate-limited (per run and per tenant), logged and
+       deterministic from the database. Responses always use the `ToolEnvelope` shape:
+       `{"ok": true, "data": {...}}` or `{"ok": false, "error": {"code": "...", "message": "..."}}`.
+    3. **Agent service** (`/v1/agent/run`, `/v1/stt/transcribe` on the Python FastAPI service, authenticated with
+       the shared `X-Internal-Token` header) — called by the Go core worker. The agent never touches the database;
+       it only reads/writes through the tool API using the scoped `tool_token` from the run request.
+
+    The agent's golden rule is enforced on both sides of this contract: tool results are the only source of
+    prices, stock, discounts, delivery times, payment links and open slots, and the agent service runs a
+    deterministic reply guard over every final answer before it is returned.
+servers:
+  - url: http://localhost:8080
+    description: Go core (local development / Docker Compose)
+  - url: http://localhost:8000
+    description: Python agent service (internal only; `/v1/*` requires X-Internal-Token)
+tags:
+  - name: health
+  - name: auth
+  - name: team
+  - name: catalog
+  - name: settings
+  - name: channels
+  - name: inbox
+  - name: discounts
+  - name: agent-logs
+  - name: reports
+  - name: public
+  - name: payments
+  - name: webhooks
+  - name: tools
+  - name: agent-service
+
+security:
+  - bearerAuth: []
+
+paths:
+  # ------------------------------------------------------------------ health
+  /healthz:
+    get:
+      tags: [health]
+      summary: Liveness probe (no dependencies)
+      security: []
+      responses:
+        "200":
+          description: Process is alive
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+  /readyz:
+    get:
+      tags: [health]
+      summary: Readiness probe (pings Postgres and Redis)
+      security: []
+      responses:
+        "200":
+          description: Ready
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+        "503":
+          description: A dependency is unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+  /metrics:
+    get:
+      tags: [health]
+      summary: Prometheus metrics (text exposition format)
+      security: []
+      responses:
+        "200":
+          description: Metrics
+          content:
+            text/plain:
+              schema: { type: string }
+
+  # -------------------------------------------------------------------- auth
+  /api/auth/signup:
+    post:
+      tags: [auth]
+      summary: Create a business and its owner account
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [business_name, name, email, password]
+              properties:
+                business_name: { type: string, maxLength: 120 }
+                name: { type: string, maxLength: 120 }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+      responses:
+        "201":
+          description: Business + owner created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/auth/login:
+    post:
+      tags: [auth]
+      summary: Log in as owner or operator
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "200":
+          description: Session token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/me:
+    get:
+      tags: [auth]
+      summary: Current user, business and today's Jalali date
+      responses:
+        "200":
+          description: Current identity
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MeResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  # -------------------------------------------------------------------- team
+  /api/team:
+    get:
+      tags: [team]
+      summary: List team members of the current business
+      responses:
+        "200":
+          description: Members
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [members]
+                properties:
+                  members:
+                    type: array
+                    items: { $ref: "#/components/schemas/TeamMember" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [team]
+      summary: Add an operator (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password, role]
+              properties:
+                name: { type: string }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+                role: { type: string, enum: [owner, operator] }
+      responses:
+        "201":
+          description: Created member
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TeamMember" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  # ----------------------------------------------------------------- catalog
+  /api/catalog:
+    get:
+      tags: [catalog]
+      summary: List catalog items (products and services)
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: kind, in: query, schema: { type: string, enum: [product, service] } }
+        - { name: active, in: query, schema: { type: string, enum: ["true", "false"] } }
+      responses:
+        "200":
+          description: Items
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/CatalogItem" }
+                  count: { type: integer }
+    post:
+      tags: [catalog]
+      summary: Create a product or service
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CatalogInput" }
+      responses:
+        "201":
+          description: Created item
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CatalogItem" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /api/catalog/{id}:
+    put:
+      tags: [catalog]
+      summary: Update a product or service
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CatalogInput" }
+      responses:
+        "200":
+          description: Updated item
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CatalogItem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [catalog]
+      summary: Archive (soft delete) a catalog item
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "204":
+          description: Archived (no content)
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/catalog/import:
+    post:
+      tags: [catalog]
+      summary: Bulk import from CSV (multipart field `file`)
+      description: |
+        Header: `kind,name,price_toman,description,stock,duration_minutes,photo_url,active`.
+        Invalid rows are reported individually and do not abort valid ones.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        "200":
+          description: Import summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImportResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  # ---------------------------------------------------------------- settings
+  /api/settings:
+    get:
+      tags: [settings]
+      summary: Agent settings, channels and server-side capabilities
+      responses:
+        "200":
+          description: Settings bundle
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SettingsResponse" }
+    put:
+      tags: [settings]
+      summary: Update agent settings (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentSettingsInput" }
+      responses:
+        "200":
+          description: Updated settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentSettings" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  # ---------------------------------------------------------------- channels
+  /api/channels/web:
+    post:
+      tags: [channels]
+      summary: Create an embeddable web-chat channel (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 120 }
+      responses:
+        "201":
+          description: Channel with its public key
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Channel" }
+  /api/channels/telegram:
+    post:
+      tags: [channels]
+      summary: Connect a per-business Telegram bot (owner only)
+      description: The bot token is verified with `getMe` (unless disabled) and stored encrypted (AES-256-GCM).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, bot_token]
+              properties:
+                name: { type: string, maxLength: 120 }
+                bot_token: { type: string, description: "Telegram Bot API token, e.g. 123456:ABC-..." }
+      responses:
+        "201":
+          description: Connected channel
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Channel" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /api/channels/telegram/{id}/webhook:
+    post:
+      tags: [channels]
+      summary: Register the Telegram webhook for a connected bot (owner only)
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Webhook registered
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  webhook_configured: { type: boolean }
+                  webhook_url: { type: string }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/channels/{id}:
+    delete:
+      tags: [channels]
+      summary: Disable a channel (owner only)
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "204":
+          description: Disabled (no content)
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ------------------------------------------------------------------- inbox
+  /api/conversations:
+    get:
+      tags: [inbox]
+      summary: List conversations for the current business
+      parameters:
+        - { name: q, in: query, schema: { type: string }, description: Search in contact name / last message / summary }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/ConversationStatus" } }
+        - { name: stage, in: query, schema: { $ref: "#/components/schemas/Stage" } }
+      responses:
+        "200":
+          description: Conversations (newest activity first)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversations]
+                properties:
+                  conversations:
+                    type: array
+                    items: { $ref: "#/components/schemas/Conversation" }
+                  count: { type: integer }
+  /api/conversations/{id}:
+    get:
+      tags: [inbox]
+      summary: Conversation detail (messages, discounts, runs, cart)
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationDetail" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [inbox]
+      summary: Move the conversation on the kanban / change status
+      description: Setting `status` to `human` takes over from the bot; `bot` hands it back. `closed` stops replies.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                stage: { $ref: "#/components/schemas/Stage" }
+                status: { $ref: "#/components/schemas/ConversationStatus" }
+      responses:
+        "200":
+          description: Updated stage/status (partial conversation)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  stage: { $ref: "#/components/schemas/Stage" }
+                  status: { $ref: "#/components/schemas/ConversationStatus" }
+                  summary: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/conversations/{id}/messages:
+    post:
+      tags: [inbox]
+      summary: Send a human reply (switches the conversation to `human` and queues delivery)
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: { type: string, minLength: 1, maxLength: 4000 }
+      responses:
+        "201":
+          description: Stored outbound message (may carry a `delivery_error` when the channel send failed)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /api/conversations/{id}/read:
+    post:
+      tags: [inbox]
+      summary: Mark conversation as read
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Marked
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ok" }
+
+  # --------------------------------------------------------------- discounts
+  /api/discount-requests:
+    get:
+      tags: [discounts]
+      summary: List discount requests (e.g. `?status=pending`)
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending, approved, rejected] } }
+      responses:
+        "200":
+          description: Requests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [requests]
+                properties:
+                  requests:
+                    type: array
+                    items: { $ref: "#/components/schemas/DiscountRequest" }
+                  count: { type: integer }
+  /api/discount-requests/{id}/approve:
+    post:
+      tags: [discounts]
+      summary: Approve a pending above-cap discount (owner only, one tap)
+      description: Idempotent per request id. On approval the customer is told through the normal reply pipeline.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Decision and the customer-facing message
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiscountDecision" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/discount-requests/{id}/reject:
+    post:
+      tags: [discounts]
+      summary: Reject a pending discount request (owner only)
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Decision and the customer-facing message
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiscountDecision" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  # -------------------------------------------------------------- agent logs
+  /api/agent-runs:
+    get:
+      tags: [agent-logs]
+      summary: List agent runs (every execution of the agent for an inbound message)
+      parameters:
+        - { name: conversation_id, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [processing, completed, failed] } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200":
+          description: Runs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runs]
+                properties:
+                  runs:
+                    type: array
+                    items: { $ref: "#/components/schemas/RunSummary" }
+                  count: { type: integer }
+  /api/agent-runs/{id}:
+    get:
+      tags: [agent-logs]
+      summary: One run with its full decision/event timeline
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Run detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentRunDetail" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/agent-logs:
+    get:
+      tags: [agent-logs]
+      summary: Flat log of agent events (tool calls, decisions, guard violations, handoffs, payments)
+      parameters:
+        - { name: conversation_id, in: query, schema: { type: string } }
+        - { name: type, in: query, schema: { type: string }, description: "e.g. tool_call, decision, guard_violation, handoff, discount_requested" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+      responses:
+        "200":
+          description: Events (newest first)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events]
+                properties:
+                  events:
+                    type: array
+                    items: { $ref: "#/components/schemas/AgentEvent" }
+                  count: { type: integer }
+
+  # ----------------------------------------------------------------- reports
+  /api/reports/overview:
+    get:
+      tags: [reports]
+      summary: Funnel, conversion, handoff rate and sales by channel
+      responses:
+        "200":
+          description: Overview
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReportsOverview" }
+
+  # ------------------------------------------------------------------ public
+  /api/public/webchat/{key}:
+    get:
+      tags: [public]
+      summary: Public web-chat channel config (business name, greeting)
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/PublicKey"
+      responses:
+        "200":
+          description: Channel config
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  business_name: { type: string }
+                  channel_name: { type: string }
+                  greeting: { type: string }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/public/webchat/{key}/messages:
+    post:
+      tags: [public]
+      summary: Send a visitor message (text) — idempotent via `client_message_id`
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/PublicKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [session_id, text]
+              properties:
+                session_id: { type: string, maxLength: 64 }
+                text: { type: string, minLength: 1, maxLength: 2000 }
+                client_message_id: { type: string, maxLength: 64, description: Retry-safe idempotency key }
+      responses:
+        "202":
+          description: Accepted for processing (queued only when the conversation is bot-handled)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message_id: { type: string }
+                  seq: { type: integer }
+                  conversation_id: { type: string }
+                  queued: { type: boolean }
+                  deduplicated: { type: boolean, description: "True when client_message_id was already seen" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    get:
+      tags: [public]
+      summary: Poll replies after a sequence number
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/PublicKey"
+        - { name: session_id, in: query, required: true, schema: { type: string } }
+        - { name: after, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200":
+          description: Messages newer than `after`
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  messages:
+                    type: array
+                    items: { $ref: "#/components/schemas/PublicMessage" }
+                  status: { type: string, enum: [new, bot, human, closed] }
+                  now_jalali: { type: string }
+  /widget.js:
+    get:
+      tags: [public]
+      summary: Embeddable web-chat widget script
+      description: Embed with `<script src="https://<core>/widget.js" data-foroushyar-key="<public_key>" async></script>`.
+      security: []
+      responses:
+        "200":
+          description: JavaScript
+          content:
+            application/javascript:
+              schema: { type: string }
+
+  # ---------------------------------------------------------------- payments
+  /pay/{paymentID}:
+    get:
+      tags: [payments]
+      summary: Hosted test-mode payment page (PAYMENT_PROVIDER=test)
+      security: []
+      parameters:
+        - { name: paymentID, in: path, required: true, schema: { type: string } }
+        - { name: token, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: HTML page with a "pay" button
+          content:
+            text/html:
+              schema: { type: string }
+  /api/public/payments/{paymentID}/complete:
+    post:
+      tags: [payments]
+      summary: Complete a test-mode payment
+      security: []
+      parameters:
+        - { name: paymentID, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                token: { type: string }
+      responses:
+        "200":
+          description: Payment verified and order marked paid (idempotent)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  paid: { type: boolean }
+                  order_id: { type: string }
+                  already_paid: { type: boolean }
+                  message: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /api/payments/zarinpal/callback:
+    get:
+      tags: [payments]
+      summary: Zarinpal redirect callback (`Authority`, `Status`)
+      security: []
+      parameters:
+        - { name: Authority, in: query, schema: { type: string } }
+        - { name: Status, in: query, schema: { type: string, enum: [OK, NOK] } }
+      responses:
+        "302":
+          description: Redirects the customer to the panel result page
+
+  # --------------------------------------------------------------- webhooks
+  /webhooks/telegram/{channelID}:
+    post:
+      tags: [webhooks]
+      summary: Per-business Telegram bot webhook
+      description: |
+        Telegram sends `X-Telegram-Bot-Api-Secret-Token`; it must match the channel's secret.
+        Updates are deduplicated by `update_id` so retries never produce duplicate replies.
+      security: []
+      parameters:
+        - { name: channelID, in: path, required: true, schema: { type: string } }
+        - { name: X-Telegram-Bot-Api-Secret-Token, in: header, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, description: Telegram Update object }
+      responses:
+        "200":
+          description: Accepted (always 200 so Telegram does not retry forever)
+        "403":
+          description: Unknown channel or wrong secret
+
+  # ---------------------------------------------------- internal tool API
+  /internal/tools/business-info:
+    get:
+      tags: [tools]
+      summary: Business profile, settings and current time (Tehran / Jalali)
+      security:
+        - toolBearer: []
+      responses:
+        "200": { $ref: "#/components/responses/ToolBusinessInfo" }
+        "401": { $ref: "#/components/responses/ToolError" }
+        "429": { $ref: "#/components/responses/ToolError" }
+  /internal/tools/catalog/search:
+    post:
+      tags: [tools]
+      summary: Semantic + keyword catalog search (pgvector over hashed Persian trigrams)
+      security:
+        - toolBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                query: { type: string, maxLength: 200 }
+                kind: { type: string, enum: ["", product, service] }
+                limit: { type: integer, minimum: 1, maximum: 10, default: 3 }
+      responses:
+        "200": { $ref: "#/components/responses/ToolCatalogSearch" }
+        "401": { $ref: "#/components/responses/ToolError" }
+        "429": { $ref: "#/components/responses/ToolError" }
+  /internal/tools/catalog/get:
+    post:
+      tags: [tools]
+      summary: Fetch one active catalog item by id
+      security:
+        - toolBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [item_id]
+              properties:
+                item_id: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/ToolCatalogItem" }
+        "401": { $ref: "#/components/responses/ToolError" }
+  /internal/tools/cart:
+    get:
+      tags: [tools]
+      summary: Current conversation cart (lines, approved discount, totals)
+      security:
+        - toolBearer: []
+      responses:
+        "200": { $ref: "#/components/responses/ToolCart" }
+        "401": { $ref: "#/components/responses/ToolError" }
+  /internal/tools/cart/add:
+    post:
+      tags: [tools]
+      summary: Add a product/service to the cart (stock-checked, idempotent per call id)
+      security:
+        - toolBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [item_id]
+              properties:
+                item_id: { type: string }
+                quantity: { type: integer, minimum: 1, maximum: 50, default: 1 }
+      responses:
+        "200": { $ref: "#/components/responses/ToolCartMutation" }
+        "401": { $ref: "#/components/responses/ToolError" }
+  /internal/tools/cart/remove:
+    post:
+      tags: [tools]
+      summary: Remove an item from the cart
+      security:
+        - toolBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [item_id]
+              properties:
+                item_id: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/ToolCartMutation" }
+        "401": { $ref: "#/components/responses/ToolError" }
+  /internal/tools/orders:
+    post:
+      tags: [tools]
+      summary: Place the order from the current cart (idempotent)
+      description: Recomputes prices from the database; never trusts agent-supplied amounts.
+      security:
+        - toolBearer: []
+      responses:
+        "200":
+          description: Order placed or a reason it was not
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/ToolOrderPlaced"
+                  - $ref: "#/components/schemas/ToolOrderRejected"
+        "401": { $ref: "#/components/responses/ToolError" }
+  /internal/tools/payments/link:
+    post:
+      tags: [tools]
+      summary: Create (or reuse) a payment link for an order
+      security:
+        - toolBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order_id]
+              properties:
+                order_id: { type: string }
+      responses:
+        "200":
+          description: Payment link or already-paid notice
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ToolPaymentLink" }
+        "401": { $ref: "#/components/responses/ToolError" }
+  /internal/tools/availability/check:
+    post:
+      tags: [tools]
+      summary: Open slots for a service on a Jalali/ISO date (or today/tomorrow)
+      security:
+        - toolBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [service_id, date]
+              properties:
+                service_id: { type: string }
+                date: { type: string, description: "ISO date (YYYY-MM-DD), or `today` / `tomorrow`" }
+      responses:
+        "200":
+          description: Slots (empty when closed or fully booked)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  data: { $ref: "#/components/schemas/ToolAvailability" }
+        "401": { $ref: "#/components/responses/ToolError" }
+  /internal/tools/appointments:
+    post:
+      tags: [tools]
+      summary: Book a slot (transactional, serialized per business, no double booking)
+      security:
+        - toolBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [service_id, start_iso]
+              properties:
+                service_id: { type: string }
+                start_iso: { type: string, description: "One of the slots[].start_iso values returned by availability/check" }
+      responses:
+        "200":
+          description: Booked or a reason it failed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  data: { $ref: "#/components/schemas/ToolBooking" }
+        "401": { $ref: "#/components/responses/ToolError" }
+  /internal/tools/discounts/request:
+    post:
+      tags: [tools]
+      summary: Request a discount; within the owner's cap it is auto-approved, above it is pending
+      security:
+        - toolBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [percent]
+              properties:
+                percent: { type: integer, minimum: 1, maximum: 90 }
+                reason: { type: string, maxLength: 300 }
+      responses:
+        "200":
+          description: Decision the agent may quote (`customer_safe_message`)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  data: { $ref: "#/components/schemas/ToolDiscount" }
+        "401": { $ref: "#/components/responses/ToolError" }
+  /internal/tools/handoff:
+    post:
+      tags: [tools]
+      summary: Hand the conversation to a human with a context summary
+      security:
+        - toolBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason, summary]
+              properties:
+                reason: { type: string, maxLength: 400 }
+                summary: { type: string, maxLength: 2000 }
+      responses:
+        "200":
+          description: Handed off
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      handed_off: { type: boolean }
+        "401": { $ref: "#/components/responses/ToolError" }
+
+  # ----------------------------------------------------- agent service (Python)
+  /v1/agent/run:
+    post:
+      tags: [agent-service]
+      summary: Run the agent for one inbound message
+      description: |
+        The agent loop: LLM ⇄ tool calls (against `/internal/tools/*` using `tool_token`) → final Persian reply →
+        deterministic reply guard. If any tool call failed, or the guard cannot be satisfied, the reply is replaced
+        with an honest handoff message and `handoff_to_human` is called.
+      security:
+        - internalToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RunRequest" }
+      responses:
+        "200":
+          description: Agent result with decisions, tool calls and guard outcome
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunResponse" }
+        "401":
+          description: Missing/invalid X-Internal-Token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "503":
+          description: LLM provider unavailable (`agent_unavailable`) — the core retries / escalates
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /v1/stt/transcribe:
+    post:
+      tags: [agent-service]
+      summary: Transcribe a Telegram voice note to Persian text
+      security:
+        - internalToken: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary, description: OGG/Opus voice note (max 20 MB) }
+      responses:
+        "200":
+          description: Transcript
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/STTResponse" }
+        "400":
+          description: Empty audio
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "413":
+          description: Audio too large
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "502":
+          description: Upstream STT failure (`stt_failed`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "503":
+          description: STT not configured (`stt_not_configured`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 'Owner/operator session token (typ "access"), 24h TTL by default.'
+    toolBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Short-lived tool token (typ "tool", claims Bid tenant, Cid conversation, Rid run) minted by the
+        core for exactly one agent run. The tenant id comes only from the signed token, never from the body.
+    internalToken:
+      type: apiKey
+      in: header
+      name: X-Internal-Token
+      description: Shared secret between the Go core and the Python agent service.
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    PublicKey:
+      name: key
+      in: path
+      required: true
+      schema: { type: string }
+
+  responses:
+    BadRequest:
+      description: Invalid input
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    Unauthorized:
+      description: Missing or invalid credentials
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    Forbidden:
+      description: Role lacks permission (owner only)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    NotFound:
+      description: Not found in the caller's tenant
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    Conflict:
+      description: Already exists or already decided
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    RateLimited:
+      description: Too many requests
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    ToolError:
+      description: "Tool envelope with ok=false (401 unauthorized / 429 rate limited / 503 unavailable)"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    ToolBusinessInfo:
+      description: Business info envelope
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/OkEnvelope"
+              - type: object
+                properties:
+                  data: { $ref: "#/components/schemas/ToolBusinessInfo" }
+    ToolCatalogSearch:
+      description: Catalog search envelope
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/OkEnvelope"
+              - type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items: { type: array, items: { $ref: "#/components/schemas/ToolCatalogItem" } }
+                      count: { type: integer }
+                      query: { type: string }
+    ToolCatalogItem:
+      description: One catalog item (unwrapped inside `data`)
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/OkEnvelope"
+              - type: object
+                properties:
+                  data: { $ref: "#/components/schemas/ToolCatalogItem" }
+    ToolCart:
+      description: Cart envelope (the cart view is inside `data`)
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/OkEnvelope"
+              - type: object
+                properties:
+                  data: { $ref: "#/components/schemas/Cart" }
+    ToolCartMutation:
+      description: Cart mutation result
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/OkEnvelope"
+              - type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      added: { type: boolean }
+                      removed: { type: boolean }
+                      reason: { type: string, description: "insufficient_stock | not_found" }
+                      name: { type: string }
+                      quantity_added: { type: integer }
+                      available_stock: { type: integer }
+                      in_cart: { type: integer }
+                      requested_quantity: { type: integer }
+                      message: { type: string }
+                      cart: { $ref: "#/components/schemas/Cart" }
+
+  schemas:
+    Health:
+      type: object
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        service: { type: string }
+    Ok:
+      type: object
+      properties:
+        ok: { type: boolean, example: true }
+    ErrorEnvelope:
+      type: object
+      required: [ok, error]
+      properties:
+        ok: { type: boolean, example: false }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, example: invalid_input }
+            message: { type: string }
+    OkEnvelope:
+      type: object
+      required: [ok]
+      properties:
+        ok: { type: boolean, enum: [true] }
+    ToolEnvelope:
+      description: Every `/internal/tools/*` response is exactly one of OkEnvelope or ErrorEnvelope.
+      oneOf:
+        - $ref: "#/components/schemas/OkEnvelope"
+        - $ref: "#/components/schemas/ErrorEnvelope"
+
+    # ---- auth / team
+    Role:
+      type: string
+      enum: [owner, operator]
+    User:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        email: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+    Business:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        slug: { type: string }
+    AuthResponse:
+      type: object
+      properties:
+        token: { type: string }
+        user: { $ref: "#/components/schemas/User" }
+        business: { $ref: "#/components/schemas/Business" }
+    MeResponse:
+      type: object
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        business: { $ref: "#/components/schemas/Business" }
+        today_jalali: { type: string, example: "۱۴۰۵/۱۰/۰۸" }
+    TeamMember:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        email: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        created_at: { type: string, format: date-time }
+
+    # ---- catalog
+    CatalogItem:
+      type: object
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [product, service] }
+        name: { type: string }
+        description: { type: string }
+        price_toman: { type: integer, format: int64 }
+        price_label: { type: string, example: "۲۸۵٬۰۰۰ تومان" }
+        stock: { type: integer, nullable: true, description: "null for services" }
+        in_stock: { type: boolean }
+        duration_minutes: { type: integer, nullable: true, description: "null for products" }
+        photo_url: { type: string }
+        active: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    CatalogInput:
+      type: object
+      required: [kind, name, price_toman]
+      properties:
+        kind: { type: string, enum: [product, service] }
+        name: { type: string, maxLength: 200 }
+        description: { type: string, maxLength: 4000 }
+        price_toman: { type: integer, minimum: 0 }
+        stock: { type: integer, nullable: true, minimum: 0 }
+        duration_minutes: { type: integer, nullable: true, minimum: 5, maximum: 720 }
+        photo_url: { type: string, maxLength: 500 }
+        active: { type: boolean, default: true }
+    ImportResult:
+      type: object
+      properties:
+        imported: { type: integer }
+        failed: { type: integer }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              row: { type: integer }
+              message: { type: string }
+
+    # ---- settings / channels
+    Tone:
+      type: string
+      enum: [friendly, professional, playful]
+    WorkingDay:
+      type: object
+      required: [open, close]
+      properties:
+        open: { type: string, example: "10:00" }
+        close: { type: string, example: "20:00" }
+    WorkingDayValue:
+      nullable: true
+      description: "A working interval, or null when the business is closed that day."
+      allOf:
+        - $ref: "#/components/schemas/WorkingDay"
+    WorkingHours:
+      type: object
+      description: "All seven keys (sat..fri) must be present; null means closed that day; close must be after open."
+      required: [sat, sun, mon, tue, wed, thu, fri]
+      properties:
+        sat: { $ref: "#/components/schemas/WorkingDayValue" }
+        sun: { $ref: "#/components/schemas/WorkingDayValue" }
+        mon: { $ref: "#/components/schemas/WorkingDayValue" }
+        tue: { $ref: "#/components/schemas/WorkingDayValue" }
+        wed: { $ref: "#/components/schemas/WorkingDayValue" }
+        thu: { $ref: "#/components/schemas/WorkingDayValue" }
+        fri: { $ref: "#/components/schemas/WorkingDayValue" }
+    CannedReply:
+      type: object
+      required: [key, title, text]
+      properties:
+        key: { type: string, maxLength: 40, description: Unique per business }
+        title: { type: string, maxLength: 80 }
+        text: { type: string, maxLength: 1000 }
+    AgentSettingsInput:
+      type: object
+      required: [tone, discount_cap_percent, working_hours, canned_replies, language]
+      properties:
+        tone: { $ref: "#/components/schemas/Tone" }
+        discount_cap_percent: { type: integer, minimum: 0, maximum: 100 }
+        working_hours: { $ref: "#/components/schemas/WorkingHours" }
+        delivery_policy: { type: string, maxLength: 1000 }
+        canned_replies:
+          type: array
+          maxItems: 30
+          items: { $ref: "#/components/schemas/CannedReply" }
+        follow_up_enabled: { type: boolean }
+        follow_up_delay_hours: { type: integer, minimum: 1, maximum: 720 }
+        follow_up_max_attempts: { type: integer, minimum: 0, maximum: 10 }
+        follow_up_max_per_24h: { type: integer, minimum: 0, maximum: 20 }
+        language: { type: string, enum: [fa, en] }
+    AgentSettings:
+      allOf:
+        - $ref: "#/components/schemas/AgentSettingsInput"
+        - type: object
+          properties:
+            updated_at: { type: string, format: date-time }
+    ChannelType:
+      type: string
+      enum: [telegram, web, instagram]
+    Channel:
+      type: object
+      properties:
+        id: { type: string }
+        type: { $ref: "#/components/schemas/ChannelType" }
+        name: { type: string }
+        status: { type: string, enum: [active, disabled] }
+        public_key: { type: string, description: Web-chat embed key (empty for telegram) }
+        bot_username: { type: string }
+        webhook_configured: { type: boolean }
+        webhook_url: { type: string }
+        created_at: { type: string, format: date-time }
+    SettingsResponse:
+      type: object
+      properties:
+        settings: { $ref: "#/components/schemas/AgentSettings" }
+        channels:
+          type: array
+          items: { $ref: "#/components/schemas/Channel" }
+        public_base_url: { type: string }
+        payment_provider: { type: string, enum: [test, zarinpal] }
+        telegram_webhook_base_configured: { type: boolean }
+
+    # ---- inbox
+    ConversationStatus:
+      type: string
+      enum: [bot, human, closed]
+    Stage:
+      type: string
+      enum: [new, negotiating, order_placed, paid, lost]
+    Contact:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        username: { type: string }
+        external_id: { type: string }
+    ChannelRef:
+      type: object
+      properties:
+        id: { type: string }
+        type: { $ref: "#/components/schemas/ChannelType" }
+        name: { type: string }
+    Conversation:
+      type: object
+      properties:
+        id: { type: string }
+        status: { $ref: "#/components/schemas/ConversationStatus" }
+        stage: { $ref: "#/components/schemas/Stage" }
+        summary: { type: string, description: Context summary written on human handoff }
+        last_message_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        contact: { $ref: "#/components/schemas/Contact" }
+        channel: { $ref: "#/components/schemas/ChannelRef" }
+        last_message: { type: string }
+        last_sender: { type: string }
+        pending_discounts: { type: integer }
+    Message:
+      type: object
+      properties:
+        id: { type: string }
+        seq: { type: integer }
+        direction: { type: string, enum: [inbound, outbound] }
+        sender: { type: string, enum: [customer, agent, human, system] }
+        content: { type: string }
+        kind: { type: string, enum: [text, voice, system] }
+        delivery_status: { type: string, enum: [pending, sent, failed] }
+        meta: { type: object, nullable: true, additionalProperties: true }
+        created_at: { type: string, format: date-time }
+    PublicMessage:
+      type: object
+      properties:
+        seq: { type: integer }
+        sender: { type: string, enum: [customer, agent, human, system] }
+        direction: { type: string, enum: [inbound, outbound] }
+        content: { type: string }
+        kind: { type: string, enum: [text, voice, system] }
+        created_at: { type: string, format: date-time }
+    DiscountRequest:
+      type: object
+      properties:
+        id: { type: string }
+        conversation_id: { type: string }
+        contact_name: { type: string }
+        requested_percent: { type: integer }
+        reason: { type: string }
+        status: { type: string, enum: [pending, approved, rejected] }
+        customer_safe_message: { type: string }
+        created_at: { type: string, format: date-time }
+        decided_at: { type: string, format: date-time, nullable: true }
+        decided_by_name: { type: string }
+    DiscountDecision:
+      type: object
+      properties:
+        id: { type: string }
+        conversation_id: { type: string }
+        status: { type: string, enum: [approved, rejected] }
+        requested_percent: { type: integer }
+        message_id: { type: string, description: Outbound message queued to the customer }
+        message: { type: string }
+        delivery_warning: { type: string }
+    CartLine:
+      type: object
+      properties:
+        item_id: { type: string }
+        name: { type: string }
+        kind: { type: string }
+        quantity: { type: integer }
+        unit_price_toman: { type: integer }
+        unit_price_label: { type: string }
+        line_total_toman: { type: integer }
+        line_total_label: { type: string }
+        stock: { type: integer, nullable: true }
+        in_stock: { type: boolean }
+        active: { type: boolean }
+    Cart:
+      type: object
+      properties:
+        cart_id: { type: string }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/CartLine" }
+        item_count: { type: integer }
+        subtotal_toman: { type: integer }
+        subtotal_label: { type: string }
+        discount_percent: { type: integer }
+        discount_toman: { type: integer }
+        discount_label: { type: string }
+        total_toman: { type: integer }
+        total_label: { type: string }
+        approved_discount: { type: boolean }
+    RunSummary:
+      type: object
+      properties:
+        id: { type: string }
+        conversation_id: { type: string }
+        contact_name: { type: string }
+        status: { type: string, enum: [processing, completed, failed] }
+        provider: { type: string }
+        model: { type: string }
+        error: { type: string }
+        attempts: { type: integer }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time, nullable: true }
+        reply_message_id: { type: string, nullable: true }
+        inbound_preview: { type: string }
+    AgentEvent:
+      type: object
+      properties:
+        id: { type: integer }
+        conversation_id: { type: string }
+        contact_name: { type: string }
+        run_id: { type: string }
+        type:
+          type: string
+          description: |
+            One of: tool_call, tool_rate_limited, decision, agent_reply, agent_error, guard_violation,
+            handoff, auto_handoff, discount_requested, discount_auto_approved, discount_approved,
+            discount_rejected, order_placed, payment_link_created, payment_paid, appointment_booked,
+            follow_up, stt_transcribed, stt_error.
+        tool_name: { type: string }
+        payload: { description: Event-specific JSON }
+        created_at: { type: string, format: date-time }
+    AgentRunDetail:
+      type: object
+      properties:
+        run: { $ref: "#/components/schemas/RunSummary" }
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/AgentEvent" }
+    ConversationDetail:
+      type: object
+      properties:
+        conversation: { $ref: "#/components/schemas/Conversation" }
+        messages:
+          type: array
+          items: { $ref: "#/components/schemas/Message" }
+        discount_requests:
+          type: array
+          items: { $ref: "#/components/schemas/DiscountRequest" }
+        runs:
+          type: array
+          items: { $ref: "#/components/schemas/RunSummary" }
+        cart: { $ref: "#/components/schemas/Cart" }
+
+    # ---- reports
+    ChannelSales:
+      type: object
+      properties:
+        channel: { type: string }
+        conversations: { type: integer }
+        paid_orders: { type: integer }
+        revenue_toman: { type: integer, format: int64 }
+        revenue_label: { type: string }
+        share_percent: { type: number }
+    ReportsOverview:
+      type: object
+      properties:
+        total_conversations: { type: integer }
+        by_stage:
+          type: object
+          additionalProperties: { type: integer }
+        by_status:
+          type: object
+          additionalProperties: { type: integer }
+        conversion_rate: { type: number, description: Percent of conversations that reached order_placed or paid }
+        paid_rate: { type: number }
+        handoff_rate: { type: number }
+        orders_total: { type: integer }
+        orders_paid: { type: integer }
+        revenue_toman: { type: integer, format: int64 }
+        revenue_label: { type: string }
+        pending_discounts: { type: integer }
+        follow_ups_30d: { type: integer }
+        sales_by_channel:
+          type: array
+          items: { $ref: "#/components/schemas/ChannelSales" }
+
+    # ---- tool payloads
+    ToolBusinessInfo:
+      type: object
+      properties:
+        business_name: { type: string }
+        tone: { $ref: "#/components/schemas/Tone" }
+        discount_cap_percent: { type: integer }
+        language: { type: string }
+        now_iso: { type: string, format: date-time }
+        today_iso: { type: string, format: date }
+        jalali_now: { type: string, example: "سه‌شنبه ۸ دی ۱۴۰۵ ساعت ۱۰:۳۰" }
+        jalali_date: { type: string, example: "۱۴۰۵/۱۰/۰۸" }
+        weekday: { type: string, example: سه‌شنبه }
+        working_hours: { $ref: "#/components/schemas/WorkingHours" }
+        delivery_policy: { type: string }
+        canned_replies:
+          type: array
+          items: { $ref: "#/components/schemas/CannedReply" }
+    ToolCatalogItem:
+      type: object
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [product, service] }
+        name: { type: string }
+        description: { type: string }
+        price_toman: { type: integer }
+        price_label: { type: string }
+        stock: { type: integer, nullable: true }
+        in_stock: { type: boolean }
+        duration_minutes: { type: integer, nullable: true }
+        score: { type: number, description: Semantic similarity when returned from search }
+    ToolOrderPlaced:
+      type: object
+      properties:
+        ok: { type: boolean }
+        data:
+          type: object
+          properties:
+            placed: { type: boolean, enum: [true] }
+            message: { type: string }
+            order:
+              type: object
+              properties:
+                order_id: { type: string }
+                status: { type: string, enum: [awaiting_payment, paid, cancelled] }
+                paid: { type: boolean }
+                payment_required: { type: boolean }
+                items:
+                  type: array
+                  items: { $ref: "#/components/schemas/CartLine" }
+                subtotal_toman: { type: integer }
+                discount_toman: { type: integer }
+                discount_percent: { type: integer }
+                total_toman: { type: integer }
+                total_label: { type: string }
+    ToolOrderRejected:
+      type: object
+      properties:
+        ok: { type: boolean }
+        data:
+          type: object
+          properties:
+            placed: { type: boolean, enum: [false] }
+            reason: { type: string, enum: [empty_cart, out_of_stock, inactive_item] }
+            message: { type: string }
+    ToolPaymentLink:
+      type: object
+      properties:
+        ok: { type: boolean }
+        data:
+          type: object
+          properties:
+            created: { type: boolean }
+            payment_id: { type: string }
+            order_id: { type: string }
+            amount_toman: { type: integer }
+            amount_label: { type: string }
+            payment_url: { type: string }
+            provider: { type: string, enum: [test, zarinpal] }
+            test_mode: { type: boolean }
+            status: { type: string }
+            already_paid: { type: boolean }
+    ToolAvailability:
+      type: object
+      properties:
+        service_id: { type: string }
+        service_name: { type: string }
+        date_iso: { type: string, format: date }
+        date_label: { type: string, example: "چهارشنبه ۹ دی ۱۴۰۵" }
+        weekday: { type: string }
+        closed: { type: boolean }
+        slots:
+          type: array
+          items:
+            type: object
+            properties:
+              start_iso: { type: string, format: date-time }
+              end_iso: { type: string, format: date-time }
+              time_label: { type: string, example: "10:00" }
+        available_count: { type: integer }
+        message: { type: string }
+    ToolBooking:
+      type: object
+      properties:
+        booked: { type: boolean }
+        reason: { type: string, description: "slot_taken | closed | outside_hours | bad_request" }
+        appointment_id: { type: string }
+        service_name: { type: string }
+        start_iso: { type: string, format: date-time }
+        end_iso: { type: string, format: date-time }
+        jalali_label: { type: string }
+        time_label: { type: string }
+        price_toman: { type: integer }
+        price_label: { type: string }
+        message: { type: string }
+    ToolDiscount:
+      type: object
+      properties:
+        status: { type: string, enum: [approved, pending_approval] }
+        approved: { type: boolean }
+        percent: { type: integer }
+        request_id: { type: string }
+        customer_safe_message: { type: string, description: The only wording the agent may use about the discount }
+
+    # ---- agent service
+    HistoryMessage:
+      type: object
+      required: [role, content]
+      properties:
+        role: { type: string, enum: [user, assistant] }
+        content: { type: string }
+    AgentSettingsSnapshot:
+      type: object
+      properties:
+        business_name: { type: string }
+        tone: { $ref: "#/components/schemas/Tone" }
+        discount_cap_percent: { type: integer }
+        working_hours: { $ref: "#/components/schemas/WorkingHours" }
+        delivery_policy: { type: string }
+        language: { type: string, enum: [fa, en] }
+    RunRequest:
+      type: object
+      required: [run_id, tenant_id, conversation_id, message_id, text, tool_token]
+      properties:
+        run_id: { type: string }
+        tenant_id: { type: string }
+        conversation_id: { type: string }
+        message_id: { type: string }
+        channel: { type: string, enum: [telegram, web, instagram], default: web }
+        text: { type: string, description: Customer text or STT transcript }
+        history:
+          type: array
+          items: { $ref: "#/components/schemas/HistoryMessage" }
+        settings: { $ref: "#/components/schemas/AgentSettingsSnapshot" }
+        tool_token: { type: string, description: Short-lived JWT scoped to this tenant + conversation + run }
+    Decision:
+      type: object
+      properties:
+        step: { type: integer }
+        action:
+          type: string
+          enum: [tool_call, agent_reply, handoff, auto_handoff, guard_repair, guard_fallback, loop_exhausted]
+        detail: { type: string }
+        data: { type: object, additionalProperties: true }
+    GuardViolation:
+      type: object
+      properties:
+        rule:
+          type: string
+          enum:
+            - unverified_price
+            - discount_pending_not_approved
+            - discount_without_approval
+            - unapproved_discount_percent
+            - unverified_time
+            - unverified_url
+            - unverified_booking
+            - unverified_availability
+            - unverified_order
+            - unverified_payment
+            - unverified_out_of_stock
+            - unverified_in_stock
+            - unverified_delivery_time
+        detail: { type: string }
+    ToolCallSummary:
+      type: object
+      properties:
+        name: { type: string }
+        arguments: { type: object, additionalProperties: true }
+        ok: { type: boolean }
+        error: { type: string }
+    RunResponse:
+      type: object
+      required: [reply, handoff, provider, model]
+      properties:
+        reply: { type: string, description: Persian reply to send to the customer }
+        handoff: { type: boolean, description: True when a human must take over }
+        provider: { type: string }
+        model: { type: string }
+        decisions:
+          type: array
+          items: { $ref: "#/components/schemas/Decision" }
+        guard_violations:
+          type: array
+          items: { $ref: "#/components/schemas/GuardViolation" }
+        tool_calls:
+          type: array
+          items: { $ref: "#/components/schemas/ToolCallSummary" }
+        usage: { type: object, additionalProperties: { type: number } }
+    STTResponse:
+      type: object
+      properties:
+        text: { type: string }
+        provider: { type: string }

@@ -1,0 +1,9 @@
+.git
+.env
+*.md
+*.test
+coverage.out
+bin/
+tmp/
+
+*.log
