@@ -220,7 +220,7 @@ LLM_BASE_URL=http://host.docker.internal:8317/v1   # use http://127.0.0.1:8317/v
 LLM_MODEL=muse
 LLM_API_KEY=anything
 LLM_TIMEOUT_SECONDS=300
-LLM_COMPACT_REQUESTS=true        # demo/test only — see below; false for production
+LLM_COMPACT_REQUESTS=false       # opt-in only (flood-limited proxies) — see below
 AGENT_TIMEOUT=600s
 JOB_MAX_ATTEMPTS=2
 JOB_RETRY_BACKOFF=30s
@@ -235,7 +235,7 @@ JOB_RETRY_BACKOFF=30s
   cover infrastructure failures (agent service or database unreachable).
 - Tool calling stays enabled: the proxy returns standard OpenAI `tool_calls` and the deterministic reply guard runs on
   the final answer exactly as it does with the mock policy.
-- **Compact requests are demo/test only (`LLM_COMPACT_REQUESTS=true`, the default in `.env.example`).** The local Muse
+- **Compact requests are an opt-in escape hatch (`LLM_COMPACT_REQUESTS=true`; `false` everywhere by default).** The local Muse
   proxy hits flood limits on large requests, so in this mode every LLM request is kept under 8 KB:
   - system prompt compressed to the essentials (golden rules, discount-pending wording, handoff rule and a
     stay-on-shop/abuse rule preserved): 2.7 KB instead of 5.2 KB;
@@ -459,7 +459,7 @@ every variable. The important ones:
 | `TELEGRAM_WEBHOOK_BASE_URL`, `TELEGRAM_VALIDATE` | core | Public HTTPS base for webhooks; `getMe` verification of bot tokens |
 | `SEED_DEMO` | core | Demo tenant on first start (refused in production) |
 | `LLM_PROVIDER`, `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | agent | `mock` or any OpenAI-compatible endpoint |
-| `LLM_COMPACT_REQUESTS` | agent | **Demo/test only** (`true` in `.env.example`): shrink every LLM request under 8 KB — compact prompt, only the tools relevant to the current step, last 4 history messages + summary, one-line tool descriptions. Default `false` = production (full prompt, all 15 tools, full history) |
+| `LLM_COMPACT_REQUESTS` | agent | **Opt-in, off by default** (`false` in `.env.example`): shrink every LLM request under 8 KB — compact prompt, only the tools relevant to the current step, last 4 history messages + summary, one-line tool descriptions. Default `false` = full prompt, all 15 tools, full history (used for the normal demo and production) |
 | `STT_PROVIDER`, `STT_API_KEY`, `STT_MODEL` | agent | `none`, `openai` (Whisper-compatible) or `mock` |
 | `VITE_API_BASE` | panel | Empty = same-origin behind nginx |
 
@@ -560,8 +560,8 @@ LLM timeout, a 600 s agent/job budget, 2 retries spaced 30 s and a reclaim windo
 stays enabled. `scripts/live_agent_check.py` (real model through the real agent loop) and `scripts/live_check.py` (whole
 stack, web chat price question) record their results as JSON.
 
-**Demo-only request shrinking.** The local Muse proxy hit flood limits on large requests, so `LLM_COMPACT_REQUESTS=true`
-(a demo/test setting, off by default) shrinks every LLM request under 8 KB: the system prompt is compressed to the
+**Opt-in request shrinking.** The local Muse proxy hit flood limits on large requests, so `LLM_COMPACT_REQUESTS=true`
+(off by default; kept as an escape hatch) shrinks every LLM request under 8 KB: the system prompt is compressed to the
 essentials (2.7 KB), `app/tool_router.py` sends only the tools relevant to the current step with one-line descriptions
 (2–9 schemas at the first step, narrowing to `handoff_to_human` alone as the flow finishes), and history is trimmed to
 the last 4 messages plus a one-line summary. Production keeps the full prompt, all 15 tools with full descriptions and
