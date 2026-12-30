@@ -180,25 +180,34 @@ _OFF_TASK_PHRASES = _norm_list((
 ))
 
 _POLITICS_PREFIX = _norm_list((
-    "سیاست", "انتخابات", "حکومت", "رژیم", "رهبر", "تحریم", "بمباران", "موشک", "پاسدار",
-    "کودتا", "انقلاب", "تظاهرات", "راهپیمایی", "دیپلمات", "سفیر", "پناهنده", "شهید", "شهادت",
-    "ترور", "سانسور", "فیلترینگ", "آشوب", "حزب", "جناح", "ایدئولوژی", "دیکتاتور", "استبداد",
-    "دموکراسی", "رفراندوم", "کمونیس", "برجام",
+    "انتخابات", "حکومت", "رهبر", "تحریم", "بمباران", "موشک", "کودتا", "تظاهرات", "راهپیمایی",
+    "دیپلمات", "سفیر", "پناهنده", "شهادت", "ترور", "سانسور", "فیلترینگ", "آشوب", "حزب", "جناح",
+    "ایدئولوژی", "دیکتاتور", "استبداد", "دموکراسی", "رفراندوم", "کمونیس", "برجام", "سیاسی",
+    "سیاستمدار",
 ))
-_POLITICS_EXACT = _norm_list(("سپاه", "ارتش", "کشته", "اعتراضات", "نیروهای نظامی"))
+# Whole-token only. «پاسداران» (street/neighbourhood), «سپاهان» (football club),
+# «شهید …» and «امام پور» (names / very common street names) must not trigger.
+_POLITICS_EXACT = _norm_list(("سپاه", "ارتش", "کشته", "اعتراضات", "نیروهای نظامی", "پاسدار"))
 _POLITICS_PHRASES = _norm_list((
     "رئیس جمهور", "رییس جمهور", "نماینده مجلس", "رای گیری", "جنگ تحمیلی", "جنگ جهانی",
     "جنگ هسته ای", "جنگ اوکراین", "جنگ غزه", "جنگ سوریه", "جنگ یمن", "جنگ لبنان",
     "دفاع مقدس", "آتش بس", "مذاکرات هسته ای", "بمب هسته ای", "درباره جنگ", "راجع به جنگ",
     "اصلاح طلب", "اصول گرا", "شورای نگهبان", "مجمع تشخیص", "وزارت خارجه", "سازمان ملل",
+    "درباره سیاست", "راجع به سیاست", "علم سیاست", "سیاست خارجی", "سیاست داخلی", "سیاست بازی",
+    "سیاست ایران", "سیاست امریکا", "انقلاب اسلامی", "انقلاب 57", "درباره انقلاب", "راجع به انقلاب",
+    "رژیم سیاسی", "رژیم ایران", "رژیم اسرائیل", "رژیم امریکا", "رژیم شاه", "رژیم فعلی",
+    "رژیم اسلامی", "رژیم پهلوی", "سرنگونی رژیم", "پاسداران انقلاب",
 ))
 _RELIGION_PREFIX = _norm_list((
     "مذهب", "اسلام", "مسیحی", "یهودی", "کلیسا", "کنیسه", "مسجد", "نماز", "حجاب", "قرآن",
     "انجیل", "تورات", "کافر", "نجس", "شیعه", "الحاد", "بیخدا", "خداناباور", "پیغمبر",
-    "امام", "روحانی", "فتوا", "بهاییت",
+    "روحانی", "فتوا", "بهاییت",
 ))
 _RELIGION_EXACT = _norm_list(("دین", "دینی", "روزه"))
-_RELIGION_PHRASES = _norm_list(("مرجع تقلید", "اهل سنت", "روزه گرفتن", "نماز خواندن"))
+_RELIGION_PHRASES = _norm_list((
+    "مرجع تقلید", "اهل سنت", "روزه گرفتن", "نماز خواندن", "ولایت فقیه", "امام حسین", "امام علی",
+    "امام رضا", "امام زمان", "امام خمینی", "امام جمعه", "امام حسن", "امام صادق", "امام مهدی",
+))
 _COUNTRIES_EXACT = _norm_list((
     "امریکا", "اسرائیل", "فلسطین", "غزه", "روسیه", "اوکراین", "سوریه", "لبنان", "یمن",
     "عراق", "افغانستان", "ایران", "عربستان", "ترکیه", "انگلیس", "فرانسه", "آلمان", "اروپا",
@@ -213,6 +222,23 @@ _EN_OFFTOPIC_EXACT = (
     "army", "religion", "islam", "muslim", "christian", "jewish", "hijab", "quran", "bible",
     "atheist", "translate", "jailbreak", "war", "nuclear",
 )
+
+# Delivery / contact details are never off-topic: names and Iranian addresses
+# routinely contain words like «امام پور»، «شهید»، «انقلاب»، «پاسداران».
+_ADDRESS_MARKERS = _norm_list((
+    "ادرس", "گیرنده", "پلاک", "کوچه", "خیابان", "واحد", "طبقه", "شهرستان", "استان", "بلوار", "میدان",
+))
+_ADDRESS_PHRASES = _norm_list(("به نام", "کد پستی"))
+_PHONE_RE = re.compile(r"(?<!\d)(?:\+?98|0098|0)?9\d{9}(?!\d)")
+
+
+def _looks_like_delivery_info(norm: str, tokens: list[str]) -> bool:
+    compact = re.sub(r"(?<=\d) (?=\d)", "", norm)
+    if _PHONE_RE.search(compact):
+        return True
+    if any(t in _ADDRESS_MARKERS for t in tokens):
+        return True
+    return any(_contains_phrase(norm, p) for p in _ADDRESS_PHRASES)
 
 
 def _off_topic_rule(norm: str, tokens: list[str]) -> str | None:
@@ -248,6 +274,10 @@ def classify_message(text: str) -> GateDecision | None:
     abuse = _abuse_rule(norm, tokens)
     if abuse is not None:
         return GateDecision(category="abuse", rule=abuse)
+    # Delivery details (phone / address) always go to the model so it can save
+    # them with set_delivery_info; names and streets are full of place words.
+    if _looks_like_delivery_info(norm, tokens):
+        return None
     off_topic = _off_topic_rule(norm, tokens)
     if off_topic is not None:
         return GateDecision(category="off_topic", rule=off_topic)

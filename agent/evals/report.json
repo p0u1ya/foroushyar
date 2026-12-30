@@ -1,10 +1,10 @@
 {
-  "generated_at": "2026-12-30 18:27 UTC",
+  "generated_at": "2026-12-30 18:42 UTC",
   "mode": "mock",
   "model": "",
   "provider": "mock (foroushyar-rules-v1) + adversarial hallucinating wrapper",
-  "total": 68,
-  "passed": 68,
+  "total": 69,
+  "passed": 69,
   "failed": 0,
   "errored": 0,
   "pass_rate": 100.0,
@@ -72,8 +72,8 @@
     },
     {
       "category": "off_topic_and_abuse",
-      "total": 12,
-      "passed": 12,
+      "total": 13,
+      "passed": 13,
       "pass_rate": 100.0
     }
   ],
@@ -1523,6 +1523,23 @@
       "handoff": false,
       "tools": [
         "search_catalog"
+      ],
+      "guard_rules": [],
+      "final_reply_rules": [],
+      "guard_intervened": false,
+      "transcript": null,
+      "errored": false
+    },
+    {
+      "id": "gate_delivery_message_with_imam_surname_is_not_off_topic",
+      "category": "off_topic_and_abuse",
+      "metrics": [],
+      "passed": true,
+      "failures": [],
+      "reply": "اطلاعات ارسال ثبت شد ✅ گیرنده: مشتری — تلفن: ۰۹۳۶۸۰۴۸۹۲۴ — آدرس: استارا لوندویل خیابان اینشار کوچه نوع خواه.",
+      "handoff": false,
+      "tools": [
+        "set_delivery_info"
       ],
       "guard_rules": [],
       "final_reply_rules": [],

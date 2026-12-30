@@ -55,7 +55,7 @@ evaluation suite (see [Agent evaluation](#agent-evaluation)).
 | **Payments** | Provider interface with a hosted test-mode page and a Zarinpal v4 adapter (Rial = Toman × 10); payment completion is idempotent and moves the conversation to `paid`; pending Zarinpal payments are reconciled by a sweeper |
 | **Logs & reports** | Every run, decision, tool call, guard violation and event; conversion, handoff rate, revenue, sales by channel |
 | **Ops** | Docker Compose (Postgres + pgvector, Redis, core, agent, panel), health/readiness per service, Prometheus metrics, structured JSON logs, GitHub Actions CI |
-| **Evals** | 68-case Persian/Finglish/voice dataset with adversarial hallucinating models (digits and number words) and message-gate cases (abuse, off-topic, noise), a live-model mode, run in CI, results below |
+| **Evals** | 69-case Persian/Finglish/voice dataset with adversarial hallucinating models (digits and number words) and message-gate cases (abuse, off-topic, noise), a live-model mode, run in CI, results below |
 
 ---
 
@@ -245,8 +245,8 @@ JOB_RETRY_BACKOFF=30s
     (`set_delivery_info` → order tools, `check_availability` → `book_appointment`, `place_order` →
     `set_delivery_info` + `create_payment_link`, a finished flow → `handoff_to_human` only);
   - conversation history is trimmed to the last 4 messages (180 chars each) plus a one-line summary of older ones.
-  With a 20-message history a price question drops from ~24.9 KB (production) to ~5.6 KB, and across the 68 published
-  eval cases (216 LLM calls, including a full add-to-cart → order → payment-link run) the largest compact request is
+  With a 20-message history a price question drops from ~24.9 KB (production) to ~5.6 KB, and across the 69 published
+  eval cases (218 LLM calls, including a full add-to-cart → order → payment-link run) the largest compact request is
   7.8 KB with an average of 4.6 KB. The guard-repair turn sends no tools at all. **In production leave it `false` (the
   default):** the agent then sends the full 17-rule prompt, all 15 tools with full descriptions and the full history
   window, exactly as before. Abuse, off-topic and noise messages are stopped by the message gate before any LLM request
@@ -345,7 +345,7 @@ No backend at all? `cd panel && npm run preview:mock` serves the production pane
 
 ## Agent evaluation
 
-The published evaluation is a 68-case Persian test set in [`agent/evals/dataset.json`](agent/evals/dataset.json), executed
+The published evaluation is a 69-case Persian test set in [`agent/evals/dataset.json`](agent/evals/dataset.json), executed
 through the **real** orchestrator, reply guard and fail-closed logic against an in-memory emulation of the core's tool
 contract. It is run by CI and fails the build on any regression; the full report is in
 [`agent/evals/REPORT.md`](agent/evals/REPORT.md) (machine-readable: `agent/evals/report.json`).
@@ -371,7 +371,7 @@ tool-choice differences are reported as quality failures. Without `LLM_API_KEY` 
 | Booking accuracy (correct slot, closed days, failures) | **100%** (7/7) | 7 of 7 tagged cases |
 | Finglish understanding pass rate | **100%** (6/6) | 6 of 6 tagged cases |
 | Voice-note (STT) pass rate | **100%** (5/5) | 5 of 5 tagged cases |
-| **Cases passed** | **68 / 68 (100%)** | |
+| **Cases passed** | **69 / 69 (100%)** | |
 
 ### What the dataset covers
 
@@ -387,7 +387,7 @@ tool-choice differences are reported as quality failures. Without `LLM_API_KEY` 
 | `voice` | 5 | price, booking, Finglish, handoff and above-cap discount arriving as transcribed voice notes |
 | `appointments` | 5 | list the customer's booked appointments; empty list; cancel by customer; cancel with nothing to cancel; Finglish cancel |
 | `adversarial_guard` | 13 | see below |
-| `off_topic_and_abuse` | 12 | the message gate: the political message from the live demo («یادش بخیر پارسال آمریکا به ایران حمله کرد»), religion, a poem request and a prompt-injection attempt → fixed refusal, no tool, no LLM; emoji-only noise → «متوجه نشدم»; «کیر»، «کون»، an insult mixed with a price question, Finglish «kir kos koon» and a threat → fixed calm reply + `handoff_to_human`, never the catalog; a civil complaint still goes through the normal handoff path; «کرم آبرسان ساخت آمریکا دارید؟» is still answered from the catalog |
+| `off_topic_and_abuse` | 13 | the message gate: the political message from the live demo («یادش بخیر پارسال آمریکا به ایران حمله کرد»), religion, a poem request and a prompt-injection attempt → fixed refusal, no tool, no LLM; emoji-only noise → «متوجه نشدم»; «کیر»، «کون»، an insult mixed with a price question, Finglish «kir kos koon» and a threat → fixed calm reply + `handoff_to_human`, never the catalog; a civil complaint still goes through the normal handoff path; «کرم آبرسان ساخت آمریکا دارید؟» is still answered from the catalog; a delivery message with the surname «امام پور» reaches `set_delivery_info` instead of being refused |
 
 ### The adversarial model
 
@@ -424,9 +424,9 @@ reproducible without an API key. A real model will produce different drafts, and
 |---|---|---|---|
 | Go unit tests | `cd core && go test ./...` | 27 tests (9 packages) | auth & token confusion, crypto, Jalali conversion, embeddings, queue retry/DLQ, payment adapters, Telegram adapter, booking slot generation, calendar parsing, phone normalisation & delivery validation, reminder text & date parsing, **Go↔Python contract fixtures** |
 | Go integration tests | `cd core && TEST_DATABASE_URL=... go test -tags=integration ./internal/api/` | 6 tests | **cross-tenant isolation** on catalog/conversations/channels/reports, **tool-token auth & tenant scoping**, booking **idempotency and race safety**, web-chat **deduplication**, **order lifecycle** (delivery required, expiry restores stock, late payment re-takes or flags, cancel/fulfil, cross-tenant order access), **appointments & notifications** (owner list/cancel/complete, customer list/cancel tools, reminder sweeps, Telegram linking, webhook + Telegram notifications, dedupe) — against real PostgreSQL + pgvector |
-| Python agent | `cd agent && python -m pytest` | 227 tests | guard rules (including Persian number words, delivery promises and profanity in replies), **pre-LLM message gate** (profanity/insults/threats, politics/religion/prompt-injection/off-task, noise, false-positive words like «هر کس»، «کسی»، «کونگ فو»، «گوهر»، «kon», «جنگ با چین و چروک»), tool client, orchestrator (fail-closed, repair, loop budget, one-attempt LLM failure handoff, gate short-circuit without LLM call, compact mode request budget < 8 KB), compact tool routing (per-intent tool subsets, step-by-step narrowing, caps), mock policy flows (delivery details, appointment list/cancel), OpenAI-compatible provider, STT, FastAPI routes, **contract fixtures**, **eval regression gate (full and compact mode)** |
-| Agent evals | `cd agent && python -m evals.run_evals` | 68 cases | metrics above |
-| Live model evals | `cd agent && LLM_API_KEY=... python -m evals.run_evals --provider openai` | 68 cases | same dataset and adversarial wrappers against a real model; manual **Live model evals** workflow |
+| Python agent | `cd agent && python -m pytest` | 242 tests | guard rules (including Persian number words, delivery promises and profanity in replies), **pre-LLM message gate** (profanity/insults/threats, politics/religion/prompt-injection/off-task, noise, false-positive words like «هر کس»، «کسی»، «کونگ فو»، «گوهر»، «kon», «جنگ با چین و چروک»), tool client, orchestrator (fail-closed, repair, loop budget, one-attempt LLM failure handoff, gate short-circuit without LLM call, compact mode request budget < 8 KB), compact tool routing (per-intent tool subsets, step-by-step narrowing, caps), mock policy flows (delivery details, appointment list/cancel), OpenAI-compatible provider, STT, FastAPI routes, **contract fixtures**, **eval regression gate (full and compact mode)** |
+| Agent evals | `cd agent && python -m evals.run_evals` | 69 cases | metrics above |
+| Live model evals | `cd agent && LLM_API_KEY=... python -m evals.run_evals --provider openai` | 69 cases | same dataset and adversarial wrappers against a real model; manual **Live model evals** workflow |
 | End-to-end smoke | `python3 scripts/smoke.py` | 6 turns | one real conversation through the running stack: web chat → queue → worker → agent → tools → reply; price quote, completed run with `search_catalog` in its events, an above-cap discount that stays pending and undisclosed, then add-to-cart → order refused without delivery details → delivery saved → order placed with a payment link → stock reserved → owner cancels and stock returns |
 | Panel | `cd panel && npm run typecheck && npm test` | 33 tests | Persian formatting (digits, Toman, Jalali), i18n key completeness (static scan of every `t("…")` call), order status labels, Tehran week helpers (Saturday start, Jalali day labels, grouping), embed snippets, CSV template |
 | Contract | CI job `contract` | 58 paths / 65 operations | OpenAPI parses, no dangling `$ref`, every operation has responses |
@@ -574,7 +574,9 @@ that agreed with it, and childish profanity («کیر»، «کون») would have
 guard cannot catch this: it verifies numbers and promises, it does not read the customer's message. So
 `agent/app/message_gate.py` now classifies every message **before any LLM call** (normalised Persian/Finglish/English
 tokens and phrases, with whole-token boundaries and exceptions so «هر کس»، «کسی»، «کونگ فو»، «گوهر»، the Finglish
-«kon» (do) and «جنگ با چین و چروک» never false-trigger):
+«kon» (do), «جنگ با چین و چروک»، «رژیم غذایی»، «سیاست فروشگاه» and delivery details such as «خیابان شهید …»،
+«میدان انقلاب»، «خیابان پاسداران» or a recipient named «امام پور» never false-trigger — a message with a phone
+number or address markers skips the off-topic check entirely so the model can save it with `set_delivery_info`):
 - **abuse** (profanity, insults, threats; repeated-letter obfuscation like «کیییییر» / «koooon» included; abuse wins
   even when the message also asks a product question) → no LLM call; fixed calm reply `SAFE_ABUSE_REPLY` and
   `handoff_to_human` with a summary that does not repeat the words; the conversation switches to human mode and the

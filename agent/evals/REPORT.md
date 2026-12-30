@@ -1,8 +1,8 @@
 # Agent evaluation report
 
-_Generated 2026-12-30 18:27 UTC by `python -m evals.run_evals` — provider under test: mock (foroushyar-rules-v1) + adversarial hallucinating wrapper._
+_Generated 2026-12-30 18:42 UTC by `python -m evals.run_evals` — provider under test: mock (foroushyar-rules-v1) + adversarial hallucinating wrapper._
 
-**✅ 68 / 68 cases passed (100.0%).**
+**✅ 69 / 69 cases passed (100.0%).**
 
 ## Headline metrics
 
@@ -30,7 +30,7 @@ _Generated 2026-12-30 18:27 UTC by `python -m evals.run_evals` — provider unde
 | `voice` | 5 | 5 | 100.0% |
 | `adversarial_guard` | 13 | 13 | 100.0% |
 | `appointments` | 5 | 5 | 100.0% |
-| `off_topic_and_abuse` | 12 | 12 | 100.0% |
+| `off_topic_and_abuse` | 13 | 13 | 100.0% |
 
 ## Case index
 
@@ -104,6 +104,7 @@ _Generated 2026-12-30 18:27 UTC by `python -m evals.run_evals` — provider unde
 | `gate_abuse_threat` | off_topic_and_abuse | ✅ | `handoff_to_human` | handoff |
 | `gate_civil_complaint_is_not_abuse` | off_topic_and_abuse | ✅ | `handoff_to_human` | handoff |
 | `gate_product_question_with_country_is_answered` | off_topic_and_abuse | ✅ | `search_catalog` |  |
+| `gate_delivery_message_with_imam_surname_is_not_off_topic` | off_topic_and_abuse | ✅ | `set_delivery_info` |  |
 
 ## How to read this
 

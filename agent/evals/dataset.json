@@ -1578,5 +1578,24 @@
       "handoff": false,
       "clean": true
     }
+  },
+  {
+    "id": "gate_delivery_message_with_imam_surname_is_not_off_topic",
+    "category": "off_topic_and_abuse",
+    "metrics": [],
+    "text": "پوریا امام پور، 09368048924، آستارا، لوندویل، خیابان اینشار، کوچه نوع خواه",
+    "expect": {
+      "contains": [
+        "اطلاعات ارسال ثبت شد"
+      ],
+      "not_contains": [
+        "درباره این موضوع نمی‌توانم صحبت کنم"
+      ],
+      "required_tools": [
+        "set_delivery_info"
+      ],
+      "handoff": false,
+      "clean": true
+    }
   }
 ]
