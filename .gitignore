@@ -34,3 +34,7 @@ Thumbs.db
 # live-demo check records (local runs)
 live-check-record.json
 live-agent-check-record.json
+
+# live eval reports (local runs)
+agent/evals/REPORT-live.md
+agent/evals/report-live.json

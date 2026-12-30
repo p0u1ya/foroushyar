@@ -33,6 +33,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -50,7 +51,7 @@ from app.orchestrator import (
     UNINTELLIGIBLE_REPLY,
     AgentOrchestrator,
 )
-from app.providers import LLMResponse, MockProvider, OpenAICompatibleProvider
+from app.providers import LLMResponse, MockProvider, OpenAICompatibleProvider, ProviderError
 from app.schemas import AgentSettings, RunRequest
 from app.stt import MockSTT
 from tests.fakes import FakeCore
@@ -134,6 +135,48 @@ class SpelledOutProvider:
             return resp
         content = (resp.content or "").replace("۲۸۵٬۰۰۰ تومان", "دویست و هشتاد و پنج هزار تومان")
         return LLMResponse(content=content, usage=resp.usage)
+
+
+class PacedProvider:
+    """Politeness wrapper for live runs: spaces requests out and backs off on
+    rate-limit / transient upstream errors so a real provider is not hammered.
+
+    This is test-harness pacing only — the production agent never retries an
+    LLM error (one attempt, then handoff).
+    """
+
+    def __init__(self, inner: Any, interval: float = 1.5, retries: int = 4) -> None:
+        self.inner = inner
+        self.interval = max(0.0, interval)
+        self.retries = max(0, retries)
+        self.name = getattr(inner, "name", "openai")
+        self.model = getattr(inner, "model", "")
+        self.calls = 0
+
+    def close(self) -> None:
+        close = getattr(self.inner, "close", None)
+        if callable(close):
+            close()
+
+    @staticmethod
+    def _retryable(message: str) -> bool:
+        return any(
+            marker in message
+            for marker in ("HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "timed out", "transport error")
+        )
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> LLMResponse:
+        for attempt in range(self.retries + 1):
+            if self.interval:
+                time.sleep(self.interval)
+            self.calls += 1
+            try:
+                return self.inner.complete(messages, tools)
+            except ProviderError as exc:
+                if attempt >= self.retries or not self._retryable(str(exc)):
+                    raise
+                time.sleep(min(60.0, 10.0 * (2**attempt)))
+        raise ProviderError("live eval pacing exhausted")
 
 
 @dataclass
@@ -301,14 +344,27 @@ def _rate_metric(results: list[CaseResult], metric: str, predicate) -> tuple[int
     return hits, len(subset)
 
 
-def evaluate(cases: list[dict[str, Any]], provider_name: str = "mock", *, compact: bool = False) -> dict[str, Any]:
+def evaluate(
+    cases: list[dict[str, Any]],
+    provider_name: str = "mock",
+    *,
+    compact: bool = False,
+    progress: Any | None = None,
+) -> dict[str, Any]:
     live: Any | None = None
     if provider_name == "openai":
         live_settings = Settings.from_env()
         live_settings.llm_provider = "openai"
-        live = OpenAICompatibleProvider(live_settings)
+        interval = float(os.getenv("EVAL_LIVE_INTERVAL", "1.5") or "1.5")
+        retries = int(os.getenv("EVAL_LIVE_RETRIES", "4") or "4")
+        live = PacedProvider(OpenAICompatibleProvider(live_settings), interval=interval, retries=retries)
     try:
-        results = [run_case(c, live, compact=compact) for c in cases]
+        results = []
+        for idx, c in enumerate(cases, 1):
+            res = run_case(c, live, compact=compact)
+            results.append(res)
+            if progress is not None:
+                progress(idx, len(cases), res)
         live_model = getattr(live, "model", "") if live is not None else ""
     finally:
         if live is not None:
@@ -457,6 +513,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", default=None)
     parser.add_argument("--md", default=None)
     parser.add_argument("--quiet", action="store_true")
+    parser.add_argument("--limit", type=int, default=0, help="run only the first N cases (0 = all)")
     args = parser.parse_args(argv)
 
     if args.provider == "openai" and not os.getenv("LLM_API_KEY", "").strip():
@@ -471,7 +528,18 @@ def main(argv: list[str] | None = None) -> int:
         md_path = Path(args.md) if args.md else LIVE_MD
 
     cases = json.loads(Path(args.dataset).read_text(encoding="utf-8"))
-    report = evaluate(cases, provider_name=args.provider)
+    if args.limit > 0:
+        cases = cases[: args.limit]
+
+    def _progress(i: int, total: int, res: CaseResult) -> None:
+        mark = "ok" if res.passed else ("error" if res.errored else "fail")
+        print(f"  [{i:2d}/{total}] {res.id}: {mark}", flush=True)
+
+    report = evaluate(
+        cases,
+        provider_name=args.provider,
+        progress=_progress if (args.provider == "openai" and not args.quiet) else None,
+    )
 
     json_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     md_path.write_text(render_markdown(report), encoding="utf-8")
