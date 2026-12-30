@@ -1218,8 +1218,16 @@ components:
     Health:
       type: object
       properties:
-        status: { type: string, enum: [ok, degraded] }
+        status:
+          type: string
+          description: "Core: `ready` or `not_ready` on /readyz, `ok` on /healthz. Agent: `ok`."
+          example: ready
         service: { type: string }
+        checks:
+          type: object
+          description: Core /readyz dependency checks.
+          additionalProperties: { type: string }
+          example: { database: ok, redis: ok }
     Ok:
       type: object
       properties:

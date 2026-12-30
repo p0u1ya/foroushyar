@@ -77,8 +77,9 @@ def wait_for_stack(timeout: float) -> None:
     last = ""
     while time.time() < deadline:
         try:
+            # The core answers {"status": "ready"}, the agent {"status": "ok"}.
             status, body = http("GET", "/readyz", timeout=3)
-            if status == 200 and body.get("status") == "ok":
+            if status == 200 and body.get("status") in ("ready", "ok"):
                 log(f"stack is ready at {BASE}")
                 return
             last = f"status={status} body={body}"

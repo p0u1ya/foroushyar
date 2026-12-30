@@ -211,7 +211,19 @@ jobs:
       # Redis queue -> worker -> Python agent -> internal tool API -> reply,
       # then the same checks an owner would make in the panel API.
       - name: End-to-end conversation smoke
-        run: python3 scripts/smoke.py
+        run: |
+          set +e
+          python3 scripts/smoke.py > smoke.log 2>&1
+          status=$?
+          cat smoke.log
+          if [ $status -ne 0 ]; then
+            msg=$(tail -n 30 smoke.log | head -c 3000)
+            msg=${msg//'%'/%25}
+            msg=${msg//$'\r'/%0D}
+            msg=${msg//$'\n'/%0A}
+            echo "::error title=End-to-end smoke failed::${msg}"
+          fi
+          exit $status
 
       - name: Compose logs on failure
         if: failure()
