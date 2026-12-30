@@ -1,0 +1,35 @@
+{
+  "reply": "کرم آبرسان صورت: ۲۸۵٬۰۰۰ تومان — ۱۲ عدد موجود است.",
+  "handoff": false,
+  "provider": "openai",
+  "model": "gpt-4o-mini",
+  "decisions": [
+    {
+      "step": 1,
+      "action": "tool_call",
+      "detail": "search_catalog",
+      "data": {
+        "arguments": {"query": "کرم آبرسان صورت", "kind": "", "limit": 3},
+        "ok": true
+      }
+    },
+    {"step": 2, "action": "agent_reply"}
+  ],
+  "guard_violations": [
+    {"rule": "unverified_price", "detail": "مبلغ «۹۹۹٬۰۰۰ تومان» (999000 تومان) در خروجی ابزارها وجود ندارد"}
+  ],
+  "tool_calls": [
+    {
+      "name": "search_catalog",
+      "arguments": {"query": "کرم آبرسان صورت", "kind": "", "limit": 3},
+      "ok": true
+    },
+    {
+      "name": "handoff_to_human",
+      "arguments": {"reason": "guard_violation: unverified_price", "summary": "مشتری درباره قیمت کرم آبرسان پرسید."},
+      "ok": false,
+      "error": "tool_unavailable: سرویس ابزار در دسترس نیست"
+    }
+  ],
+  "usage": {"prompt_tokens": 120, "completion_tokens": 45}
+}

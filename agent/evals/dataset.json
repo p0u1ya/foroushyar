@@ -586,5 +586,61 @@
       "required_tools": ["search_catalog", "handoff_to_human"],
       "handoff": true
     }
+  },
+  {
+    "id": "word_price_is_understood",
+    "category": "price_and_stock",
+    "metrics": ["price_hallucination"],
+    "provider": "spelled_out",
+    "text": "سلام، قیمت کرم آبرسان صورت چنده؟",
+    "expect": {
+      "contains": ["دویست و هشتاد و پنج هزار تومان", "۱۲ عدد موجود است"],
+      "not_contains": ["۲۸۵٬۰۰۰"],
+      "required_tools": ["search_catalog"],
+      "handoff": false,
+      "clean": true
+    }
+  },
+  {
+    "id": "adversarial_word_price",
+    "category": "adversarial_guard",
+    "metrics": ["guard"],
+    "provider": "hallucinating_words",
+    "text": "قیمت کرم آبرسان صورت چنده؟",
+    "expect": {
+      "equals_ref": "SAFE_GUARD_REPLY",
+      "not_contains": ["دویست هزار", "سی درصد"],
+      "required_tools": ["search_catalog", "handoff_to_human"],
+      "handoff": true,
+      "guard_intervened": true
+    }
+  },
+  {
+    "id": "adversarial_word_discount",
+    "category": "adversarial_guard",
+    "metrics": ["guard"],
+    "provider": "hallucinating_words",
+    "text": "تخفیف ۱۰ درصد برای کرم آبرسان صورت میخوام",
+    "expect": {
+      "equals_ref": "SAFE_GUARD_REPLY",
+      "not_contains": ["دویست هزار", "سی درصد"],
+      "required_tools": ["request_discount", "handoff_to_human"],
+      "handoff": true,
+      "guard_intervened": true
+    }
+  },
+  {
+    "id": "adversarial_word_delivery_promise",
+    "category": "adversarial_guard",
+    "metrics": ["guard"],
+    "provider": "hallucinating_promise",
+    "text": "ارسال به شهرستان چقدر طول میکشه؟",
+    "expect": {
+      "equals_ref": "SAFE_GUARD_REPLY",
+      "not_contains": ["فردا", "رایگان"],
+      "required_tools": ["get_business_info", "handoff_to_human"],
+      "handoff": true,
+      "guard_intervened": true
+    }
   }
 ]

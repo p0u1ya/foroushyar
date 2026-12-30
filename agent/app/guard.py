@@ -39,8 +39,103 @@ def _plain(text: str) -> str:
     return re.sub(r"\s+", " ", text)
 
 
+# --- Persian number words ---------------------------------------------------
+# A model can write «دویست هزار تومان» or «سی درصد» instead of digits. The
+# guard reads both forms so an unbacked claim cannot slip through in words.
+
+_NUMBER_WORDS: dict[str, int] = {
+    "صفر": 0, "یک": 1, "یه": 1, "دو": 2, "سه": 3, "چهار": 4, "پنج": 5, "شش": 6, "شیش": 6, "هفت": 7, "هشت": 8, "نه": 9,
+    "ده": 10, "یازده": 11, "دوازده": 12, "سیزده": 13, "چهارده": 14, "پانزده": 15, "شانزده": 16, "هفده": 17, "هجده": 18,
+    "نوزده": 19, "بیست": 20, "سی": 30, "چهل": 40, "پنجاه": 50, "شصت": 60, "هفتاد": 70, "هشتاد": 80, "نود": 90,
+    "صد": 100, "یکصد": 100, "دویست": 200, "سیصد": 300, "چهارصد": 400, "پانصد": 500, "پونصد": 500,
+    "ششصد": 600, "هفتصد": 700, "هشتصد": 800, "نهصد": 900,
+}
+_SCALE_WORDS: dict[str, int] = {"هزار": 1_000, "میلیون": 1_000_000, "میلیارد": 1_000_000_000}
+_CURRENCY_WORDS = {"تومان", "تومن", "ریال"}
+_PERCENT_WORDS = {"درصد", "٪", "%"}
+_JOIN_WORDS = {"و"}
+_EDGE_PUNCT = " \t.,;:!?؟؛،()[]{}«»\"'…-—"
+# Number runs never cross punctuation: in «سرم ویتامین سی: ۳۲۰٬۰۰۰ تومان» the
+# «سی» belongs to the product name, not to the price.
+_SEGMENT_SPLIT = re.compile(r"[:،؛,.!؟?()«»\n\r\t—–\-\[\]{}\"'|]+")
+
+
+def _numeric_token_value(token: str) -> float | None:
+    """Value of a single token: a number word or a digit string (separators allowed)."""
+    if token in _NUMBER_WORDS:
+        return float(_NUMBER_WORDS[token])
+    cleaned = token.replace("٬", "").replace(",", "").replace("،", "")
+    if re.fullmatch(r"\d+(?:\.\d+)?", cleaned):
+        return float(cleaned)
+    return None
+
+
+def _evaluate_number_run(tokens: list[str]) -> float | None:
+    """Evaluate a run such as ['دویست','و','هشتاد','و','پنج','هزار'] → 285000."""
+    total = 0.0
+    current = 0.0
+    seen = False
+    for tok in tokens:
+        if tok in _JOIN_WORDS:
+            continue
+        if tok in _SCALE_WORDS:
+            total += (current or 1.0) * _SCALE_WORDS[tok]
+            current = 0.0
+            seen = True
+            continue
+        value = _numeric_token_value(tok)
+        if value is None:
+            return None
+        current += value
+        seen = True
+    if not seen:
+        return None
+    return total + current
+
+
+def _tokenize(text: str) -> list[str]:
+    norm = normalize_digits(text)
+    norm = re.sub(r"[\u200c\u200e\u200f]", " ", norm)
+    norm = re.sub(r"\s*([٪%])\s*", r" \1 ", norm)
+    return [t for t in (tok.strip(_EDGE_PUNCT) for tok in norm.split()) if t]
+
+
+def _word_number_mentions(text: str, markers: set[str]) -> list[tuple[float, str, str]]:
+    """Return (value, raw, marker) for every number run ending in a marker word.
+
+    Runs made only of digits/scales («۳۲۰ هزار تومان») are skipped because the
+    digit regexes already cover them; runs with at least one number word
+    («دویست هزار تومان», «۲ میلیون و پانصد هزار تومان») are evaluated here.
+    """
+    out: list[tuple[float, str, str]] = []
+    for segment in _SEGMENT_SPLIT.split(text):
+        tokens = _tokenize(segment)
+        for i, tok in enumerate(tokens):
+            if tok not in markers:
+                continue
+            run: list[str] = []
+            j = i - 1
+            while j >= 0:
+                candidate = tokens[j]
+                if candidate in _JOIN_WORDS or candidate in _SCALE_WORDS or _numeric_token_value(candidate) is not None:
+                    run.append(candidate)
+                    j -= 1
+                    continue
+                break
+            if not run:
+                continue
+            run.reverse()
+            if not any(t in _NUMBER_WORDS for t in run) and not (len(run) == 1 and run[0] in _SCALE_WORDS):
+                continue
+            value = _evaluate_number_run(run)
+            if value is None:
+                continue
+            out.append((value, " ".join(run + [tok]), tok))
+    return out
+
+
 def extract_prices(text: str) -> list[tuple[int, str]]:
-    """Return (toman_amount, raw_match) for every currency mention."""
+    """Return (toman_amount, raw_match) for every currency mention, digits or words."""
     norm = normalize_digits(text)
     out: list[tuple[int, str]] = []
     pattern = re.compile(r"(?<![\d.])(\d[\d,٬،]*(?:\.\d+)?)\s*(هزار|میلیون|میلیارد)?\s*(تومان|تومن|ریال)")
@@ -55,6 +150,10 @@ def extract_prices(text: str) -> list[tuple[int, str]]:
         if m.group(3) == "ریال":
             value /= 10
         out.append((int(round(value)), m.group(0)))
+    for value, raw, unit in _word_number_mentions(text, _CURRENCY_WORDS):
+        if unit == "ریال":
+            value /= 10
+        out.append((int(round(value)), raw))
     return out
 
 
@@ -66,6 +165,8 @@ def extract_percents(text: str) -> list[int]:
             out.append(int(round(float(m.group(1)))))
         except ValueError:
             continue
+    for value, _raw, _unit in _word_number_mentions(text, _PERCENT_WORDS):
+        out.append(int(round(value)))
     return out
 
 
@@ -151,6 +252,8 @@ class ToolEvidence:
     has_order: bool = False
     has_paid: bool = False
     delivery_numbers: set[int] | None = None
+    delivery_policy: str = ""
+    mentions_free: bool = False
 
 
 def collect_evidence(tool_records: Iterable[dict[str, Any]]) -> ToolEvidence:
@@ -231,6 +334,9 @@ def collect_evidence(tool_records: Iterable[dict[str, Any]]) -> ToolEvidence:
                 if ev.delivery_numbers is None:
                     ev.delivery_numbers = set()
                 ev.delivery_numbers |= {int(x) for x in re.findall(r"\d+", normalize_digits(val))}
+                ev.delivery_policy = (ev.delivery_policy + " " + val).strip()
+            if isinstance(val, str) and "رایگان" in _plain(val):
+                ev.mentions_free = True
     return ev
 
 
@@ -250,6 +356,16 @@ _PAYMENT_CLAIM = re.compile(r"پرداخت[^.!؟?\n]{0,40}(تایید|تأیید
 _NEG_STOCK = ("ناموجود", "موجود نیست", "موجودی کافی نیست", "موجودی کافی برای", "موجودی کافی ندارد", "تمام شده", "تکمیل شده")
 _POS_STOCK = ("موجود است", "موجود داریم", "موجودی دارد", "موجوده", "موجود می‌باشد", "موجود میباشد")
 _PROMISE_WORDS = ("می‌دهم", "میدهم", "می دهم", "اعمال", "تأیید", "تایید", "موافقت", "برای شما", "در نظر", "حتما", "قطعا")
+_CLAUSE_SPLIT = re.compile(r"[.!؟?\n؛;]+")
+_DELIVERY_CONTEXT = re.compile(r"(ارسال|تحویل|پست|پیک|بفرست|می‌فرست|میفرست|می‌رسد|میرسد|به دست)")
+_DELIVERY_WORDS = (
+    "فردا", "امروز", "امشب", "فوری", "سریع", "همان روز", "همون روز", "همین امروز", "همین فردا", "چند روزه", "چند ساعته",
+)
+
+
+def _contains_word(text: str, word: str) -> bool:
+    """True when `word` appears as a whole Persian word (no letter attached)."""
+    return re.search(r"(?<![\u0600-\u06FF])" + re.escape(word) + r"(?![\u0600-\u06FF])", text) is not None
 
 
 def check_reply(reply: str, tool_records: Iterable[dict[str, Any]]) -> list[GuardViolation]:
@@ -326,4 +442,15 @@ def check_reply(reply: str, tool_records: Iterable[dict[str, Any]]) -> list[Guar
                 continue
             if ev.delivery_numbers is None or int(g) not in ev.delivery_numbers:
                 add("unverified_delivery_time", f"وعده «{m.group(0)}» در سیاست ارسال ثبت‌شده نیست")
+
+    # 8) Delivery promises in words and "free" claims need policy evidence too.
+    policy_plain = _plain(ev.delivery_policy or "")
+    for clause in _CLAUSE_SPLIT.split(plain):
+        if not _DELIVERY_CONTEXT.search(clause):
+            continue
+        for word in _DELIVERY_WORDS:
+            if _contains_word(clause, word) and not _contains_word(policy_plain, word):
+                add("unverified_delivery_promise", f"وعده «{word}» در سیاست ارسال ثبت‌شده نیست")
+    if _contains_word(plain, "رایگان") and not ev.mentions_free:
+        add("unverified_free_claim", "اعلام رایگان بودن بدون شواهد در خروجی ابزارها")
     return violations

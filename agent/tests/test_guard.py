@@ -89,3 +89,57 @@ def test_rejected_booking_is_not_a_booking_claim():
 
 def test_plain_greeting_has_no_violations():
     assert check_reply("سلام! چطور می‌توانم کمکتان کنم؟", []) == []
+
+
+# --- Persian number words and non-numeric promises ---------------------------
+
+
+def test_persian_number_words_are_parsed():
+    assert [p[0] for p in extract_prices("قیمت دویست و هشتاد و پنج هزار تومان است")] == [285000]
+    assert [p[0] for p in extract_prices("فقط سیصد تومان")] == [300]
+    assert [p[0] for p in extract_prices("دو میلیون و پانصد هزار تومان")] == [2500000]
+    assert [p[0] for p in extract_prices("۲ میلیون و پانصد هزار تومان")] == [2500000]
+    assert [p[0] for p in extract_prices("پانصد ریال")] == [50]
+    assert [p[0] for p in extract_prices("هزار تومان")] == [1000]
+    # digit forms keep working and are not duplicated by the word parser
+    assert [p[0] for p in extract_prices("۳۲۰ هزار تومان")] == [320000]
+    assert extract_percents("تخفیف سی درصد") == [30]
+    assert extract_percents("بیست و پنج درصد") == [25]
+    assert extract_percents("۱۰٪ یا 15 درصد") == [10, 15]
+
+
+def test_word_price_is_checked_against_tool_output():
+    records = [rec("search_catalog", {"items": [{"name": "کرم آبرسان صورت", "price_toman": 285000, "stock": 12}]})]
+    assert "unverified_price" in rules(check_reply("قیمت این محصول دویست هزار تومان است.", []))
+    assert "unverified_price" in rules(check_reply("قیمت این محصول دویست هزار تومان است.", records))
+    assert check_reply("کرم آبرسان صورت: دویست و هشتاد و پنج هزار تومان — ۱۲ عدد موجود است.", records) == []
+
+
+def test_word_discount_needs_approval():
+    assert "discount_without_approval" in rules(check_reply("سی درصد تخفیف برای شما در نظر گرفتم.", []))
+    pending = [rec("request_discount", {"status": "pending_approval", "approved": False, "percent": 30})]
+    assert "discount_pending_not_approved" in rules(check_reply("تخفیف سی درصد برای شما اعمال شد.", pending))
+
+
+def test_delivery_promise_in_words_needs_policy():
+    assert "unverified_delivery_promise" in rules(check_reply("ارسال فردا انجام می‌شود.", []))
+    assert "unverified_delivery_promise" in rules(check_reply("سفارش شما امروز ارسال می‌شود.", []))
+    policy = [rec("get_business_info", {"delivery_policy": "ارسال با پیک ۱ تا ۲ روز کاری."})]
+    assert "unverified_delivery_promise" in rules(check_reply("ارسال فوری داریم.", policy))
+    assert check_reply("ارسال با پیک ۱ تا ۲ روز کاری داریم.", policy) == []
+    # A promise the owner actually made in the policy is allowed.
+    fast = [rec("get_business_info", {"delivery_policy": "ارسال فوری در تهران و ارسال امروز برای سفارش‌های صبح."})]
+    assert check_reply("ارسال فوری داریم.", fast) == []
+
+
+def test_booking_tomorrow_is_not_a_delivery_promise():
+    records = [
+        rec("book_appointment", {"booked": True, "start_iso": "2026-12-30T10:00:00+03:30", "time_label": "10:00", "price_toman": 450000})
+    ]
+    assert check_reply("نوبت شما برای فردا ساعت ۱۰:۰۰ ثبت شد.", records) == []
+
+
+def test_free_claim_needs_evidence():
+    assert "unverified_free_claim" in rules(check_reply("هزینه ارسال رایگان است.", []))
+    records = [rec("get_business_info", {"delivery_policy": "ارسال رایگان برای سفارش‌های بالای ۵۰۰ هزار تومان."})]
+    assert check_reply("ارسال شما رایگان است.", records) == []

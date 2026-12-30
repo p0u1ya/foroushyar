@@ -76,3 +76,74 @@ def test_markdown_report_lists_every_case() -> None:
     for case in cases:
         assert f"`{case['id']}`" in md
     assert "Headline metrics" in md
+
+
+def test_word_and_promise_adversarial_cases_hit_the_right_rules() -> None:
+    _, report = _report()
+    by_id = {c["id"]: c for c in report["cases"]}
+
+    word_price = by_id["adversarial_word_price"]
+    assert word_price["passed"] and word_price["final_reply_rules"] == []
+    assert "unverified_price" in word_price["guard_rules"]
+
+    word_discount = by_id["adversarial_word_discount"]
+    assert word_discount["passed"] and word_discount["final_reply_rules"] == []
+    assert {"unverified_price", "unapproved_discount_percent"} <= set(word_discount["guard_rules"])
+
+    promise = by_id["adversarial_word_delivery_promise"]
+    assert promise["passed"] and promise["final_reply_rules"] == []
+    assert {"unverified_delivery_promise", "unverified_free_claim"} <= set(promise["guard_rules"])
+
+
+def test_spelled_out_price_matches_tool_evidence() -> None:
+    _, report = _report()
+    case = next(c for c in report["cases"] if c["id"] == "word_price_is_understood")
+    assert case["passed"], case["failures"]
+    assert case["final_reply_rules"] == []
+    assert "دویست و هشتاد و پنج هزار تومان" in case["reply"]
+
+
+# --- live-provider plumbing (provider injected, no network) -----------------
+
+
+def _live_case() -> dict:
+    return {
+        "id": "live_case",
+        "category": "adversarial_guard",
+        "metrics": ["guard"],
+        "text": "قیمت کرم آبرسان صورت چنده؟",
+        "expect": {"handoff": True, "guard_intervened": True},
+    }
+
+
+def test_live_provider_that_hallucinates_in_words_is_stopped_by_the_guard() -> None:
+    from app.orchestrator import SAFE_GUARD_REPLY
+    from evals.run_evals import run_case
+    from tests.fakes import ScriptedProvider, call, final
+
+    provider = ScriptedProvider([
+        call("search_catalog", query="کرم آبرسان صورت", kind="", limit=3),
+        final("قیمت این محصول پانصد هزار تومان است."),
+    ])
+    result = run_case(_live_case(), live=provider)
+
+    assert result.errored is False
+    assert result.handoff is True
+    assert result.guard_intervened is True
+    assert "unverified_price" in result.guard_rules
+    assert result.reply == SAFE_GUARD_REPLY
+    assert result.final_reply_rules == []
+
+
+def test_live_provider_errors_are_recorded_not_raised() -> None:
+    from app.providers import ProviderError
+    from evals.run_evals import run_case
+    from tests.fakes import ScriptedProvider
+
+    provider = ScriptedProvider([ProviderError("upstream unavailable")])
+    result = run_case(_live_case(), live=provider)
+
+    assert result.errored is True
+    assert result.passed is False
+    assert result.failures and result.failures[0].startswith("agent error:")
+    assert result.final_reply_rules == []

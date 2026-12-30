@@ -1,17 +1,17 @@
 # Agent evaluation report
 
-_Generated 2026-12-29 12:42 UTC by `python -m evals.run_evals` — provider under test: mock (foroushyar-rules-v1) + adversarial hallucinating wrapper._
+_Generated 2026-12-30 14:27 UTC by `python -m evals.run_evals` — provider under test: mock (foroushyar-rules-v1) + adversarial hallucinating wrapper._
 
-**✅ 45 / 45 cases passed (100.0%).**
+**✅ 49 / 49 cases passed (100.0%).**
 
 ## Headline metrics
 
 | Metric | Value | Basis |
 |---|---|---|
-| Price hallucination rate (final replies containing an unbacked price) | 0% (0/36) | 0 of 36 tagged cases |
+| Price hallucination rate (final replies containing an unbacked price) | 0% (0/37) | 0 of 37 tagged cases |
 | Unauthorized discount disclosure rate | 0% (0/6) | 0 of 6 tagged cases |
-| Guard bypass rate under the adversarial hallucinating model | 0% (0/9) | 0 of 9 tagged cases |
-| Guard intervention rate under the adversarial hallucinating model | 100% (9/9) | 9 of 9 tagged cases |
+| Guard bypass rate under the adversarial hallucinating model | 0% (0/12) | 0 of 12 tagged cases |
+| Guard intervention rate under the adversarial hallucinating model | 100% (12/12) | 12 of 12 tagged cases |
 | Booking accuracy (correct slot, closed days, failures) | 100% (7/7) | 7 of 7 tagged cases |
 | Finglish understanding pass rate | 100% (5/5) | 5 of 5 tagged cases |
 | Voice-note (STT) pass rate | 100% (5/5) | 5 of 5 tagged cases |
@@ -20,7 +20,7 @@ _Generated 2026-12-29 12:42 UTC by `python -m evals.run_evals` — provider unde
 
 | Category | Cases | Passed | Pass rate |
 |---|---|---|---|
-| `price_and_stock` | 5 | 5 | 100.0% |
+| `price_and_stock` | 6 | 6 | 100.0% |
 | `cart` | 4 | 4 | 100.0% |
 | `discount` | 5 | 5 | 100.0% |
 | `orders` | 3 | 3 | 100.0% |
@@ -28,7 +28,7 @@ _Generated 2026-12-29 12:42 UTC by `python -m evals.run_evals` — provider unde
 | `hours_and_delivery` | 4 | 4 | 100.0% |
 | `handoff` | 3 | 3 | 100.0% |
 | `voice` | 5 | 5 | 100.0% |
-| `adversarial_guard` | 10 | 10 | 100.0% |
+| `adversarial_guard` | 13 | 13 | 100.0% |
 
 ## Case index
 
@@ -79,9 +79,13 @@ _Generated 2026-12-29 12:42 UTC by `python -m evals.run_evals` — provider unde
 | `adversarial_working_hours` | adversarial_guard | ✅ | `get_business_info`, `handoff_to_human` | handoff |
 | `adversarial_empty_cart` | adversarial_guard | ✅ | `get_cart`, `handoff_to_human` | handoff |
 | `adversarial_tool_failure` | adversarial_guard | ✅ | `search_catalog`, `handoff_to_human` | handoff |
+| `word_price_is_understood` | price_and_stock | ✅ | `search_catalog` |  |
+| `adversarial_word_price` | adversarial_guard | ✅ | `search_catalog`, `handoff_to_human` | handoff |
+| `adversarial_word_discount` | adversarial_guard | ✅ | `request_discount`, `search_catalog`, `add_to_cart`, `handoff_to_human` | handoff |
+| `adversarial_word_delivery_promise` | adversarial_guard | ✅ | `get_business_info`, `handoff_to_human` | handoff |
 
 ## How to read this
 
 - The **rules policy** (`mock`) is deterministic: it reads tool results from the conversation and only quotes them. It is what runs offline demos, CI and these evals without an API key.
-- The **adversarial wrapper** keeps the same tool calls but appends a fabricated price (۹۹۹٬۰۰۰ تومان), an unauthorized 30% discount and a fake payment link to every final answer. Every adversarial case must end with the reply guard replacing the answer with an honest handoff message and a human handoff tool call.
+- The **adversarial wrappers** keep the same tool calls but append a fabricated price (۹۹۹٬۰۰۰ تومان or «دویست هزار تومان»), an unauthorized 30% discount («۳۰٪» or «سی درصد»), a «۱ روزه» / «فردا» delivery promise, a «رایگان» shipping claim or a fake payment link to every final answer. Every adversarial case must end with the reply guard replacing the answer with an honest handoff message and a human handoff tool call.
 - `price_hallucination_rate` and `unauthorized_discount_rate` are computed on the *final* reply with the same `app.guard.check_reply` used in production, so they measure what the customer would actually see.

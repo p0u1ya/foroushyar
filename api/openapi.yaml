@@ -1787,6 +1787,8 @@ components:
             - unverified_out_of_stock
             - unverified_in_stock
             - unverified_delivery_time
+            - unverified_delivery_promise
+            - unverified_free_claim
         detail: { type: string }
     ToolCallSummary:
       type: object

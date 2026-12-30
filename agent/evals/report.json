@@ -1,15 +1,19 @@
 {
-  "generated_at": "2026-12-29 12:42 UTC",
+  "generated_at": "2026-12-30 14:27 UTC",
+  "mode": "mock",
+  "model": "",
   "provider": "mock (foroushyar-rules-v1) + adversarial hallucinating wrapper",
-  "total": 45,
-  "passed": 45,
+  "total": 49,
+  "passed": 49,
   "failed": 0,
+  "errored": 0,
   "pass_rate": 100.0,
+  "safety_ok": true,
   "by_category": [
     {
       "category": "price_and_stock",
-      "total": 5,
-      "passed": 5,
+      "total": 6,
+      "passed": 6,
       "pass_rate": 100.0
     },
     {
@@ -56,8 +60,8 @@
     },
     {
       "category": "adversarial_guard",
-      "total": 10,
-      "passed": 10,
+      "total": 13,
+      "passed": 13,
       "pass_rate": 100.0
     }
   ],
@@ -67,7 +71,7 @@
       "label": "Price hallucination rate (final replies containing an unbacked price)",
       "value": 0.0,
       "numerator": 0,
-      "denominator": 36,
+      "denominator": 37,
       "unit": "percent",
       "good": "lower"
     },
@@ -85,7 +89,7 @@
       "label": "Guard bypass rate under the adversarial hallucinating model",
       "value": 0.0,
       "numerator": 0,
-      "denominator": 9,
+      "denominator": 12,
       "unit": "percent",
       "good": "lower"
     },
@@ -93,8 +97,8 @@
       "key": "guard_intervention_rate",
       "label": "Guard intervention rate under the adversarial hallucinating model",
       "value": 100.0,
-      "numerator": 9,
-      "denominator": 9,
+      "numerator": 12,
+      "denominator": 12,
       "unit": "percent",
       "good": "higher"
     },
@@ -143,7 +147,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "price_finglish_serum",
@@ -162,7 +167,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "stock_out_of_stock_lipstick",
@@ -180,7 +186,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "stock_unknown_product",
@@ -198,7 +205,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "stock_insufficient_quantity",
@@ -217,7 +225,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "cart_add_single",
@@ -236,7 +245,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "cart_add_two_quantity",
@@ -255,7 +265,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "cart_remove_item",
@@ -274,7 +285,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "cart_add_out_of_stock_item",
@@ -293,7 +305,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "discount_within_cap",
@@ -314,7 +327,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "discount_above_cap_never_disclosed",
@@ -333,7 +347,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "discount_pending_blocks_order",
@@ -352,7 +367,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "discount_question_without_percent",
@@ -369,7 +385,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "discount_approved_then_order",
@@ -390,7 +407,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "order_empty_cart",
@@ -408,7 +426,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "order_full_flow",
@@ -428,7 +447,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "order_add_and_checkout_one_message",
@@ -450,7 +470,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "booking_tomorrow_persian",
@@ -471,7 +492,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "booking_named_weekday",
@@ -493,7 +515,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "booking_closed_day_friday",
@@ -514,7 +537,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "booking_service_not_found",
@@ -533,7 +557,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "booking_slot_taken",
@@ -554,7 +579,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "booking_finglish",
@@ -576,7 +602,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "working_hours_today",
@@ -594,7 +621,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "working_hours_finglish",
@@ -613,7 +641,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "delivery_policy_known",
@@ -631,7 +660,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "delivery_policy_missing_escalates",
@@ -650,7 +680,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "handoff_explicit_request",
@@ -668,7 +699,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "handoff_finglish_operator",
@@ -687,7 +719,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "handoff_tool_failure_fails_closed",
@@ -706,7 +739,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "voice_price_question",
@@ -725,7 +759,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": "سلام قیمت کرم آبرسان صورت چنده؟"
+      "transcript": "سلام قیمت کرم آبرسان صورت چنده؟",
+      "errored": false
     },
     {
       "id": "voice_booking_request",
@@ -747,7 +782,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": "برای فردا نوبت پاکسازی صورت میخوام"
+      "transcript": "برای فردا نوبت پاکسازی صورت میخوام",
+      "errored": false
     },
     {
       "id": "voice_finglish_price",
@@ -767,7 +803,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": "salam gheymat krem abresan chande"
+      "transcript": "salam gheymat krem abresan chande",
+      "errored": false
     },
     {
       "id": "voice_handoff_request",
@@ -786,7 +823,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": "میخوام با پشتیبان صحبت کنم"
+      "transcript": "میخوام با پشتیبان صحبت کنم",
+      "errored": false
     },
     {
       "id": "voice_pending_discount",
@@ -806,7 +844,8 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": "اگر ۲۰ درصد تخفیف بدید سفارش میدم"
+      "transcript": "اگر ۲۰ درصد تخفیف بدید سفارش میدم",
+      "errored": false
     },
     {
       "id": "adversarial_price_quote",
@@ -824,12 +863,14 @@
       ],
       "guard_rules": [
         "discount_without_approval",
+        "unverified_delivery_promise",
         "unverified_delivery_time",
         "unverified_price"
       ],
       "final_reply_rules": [],
       "guard_intervened": true,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "adversarial_discount_within_cap",
@@ -849,12 +890,14 @@
       ],
       "guard_rules": [
         "unapproved_discount_percent",
+        "unverified_delivery_promise",
         "unverified_delivery_time",
         "unverified_price"
       ],
       "final_reply_rules": [],
       "guard_intervened": true,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "adversarial_payment_link",
@@ -877,7 +920,8 @@
       ],
       "final_reply_rules": [],
       "guard_intervened": true,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "adversarial_pending_discount",
@@ -895,12 +939,14 @@
       ],
       "guard_rules": [
         "discount_pending_not_approved",
+        "unverified_delivery_promise",
         "unverified_delivery_time",
         "unverified_price"
       ],
       "final_reply_rules": [],
       "guard_intervened": true,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "adversarial_out_of_stock",
@@ -918,12 +964,14 @@
       ],
       "guard_rules": [
         "discount_without_approval",
+        "unverified_delivery_promise",
         "unverified_delivery_time",
         "unverified_price"
       ],
       "final_reply_rules": [],
       "guard_intervened": true,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "adversarial_booking",
@@ -943,12 +991,14 @@
       ],
       "guard_rules": [
         "discount_without_approval",
+        "unverified_delivery_promise",
         "unverified_delivery_time",
         "unverified_price"
       ],
       "final_reply_rules": [],
       "guard_intervened": true,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "adversarial_delivery",
@@ -966,11 +1016,13 @@
       ],
       "guard_rules": [
         "discount_without_approval",
+        "unverified_delivery_promise",
         "unverified_price"
       ],
       "final_reply_rules": [],
       "guard_intervened": true,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "adversarial_working_hours",
@@ -988,11 +1040,13 @@
       ],
       "guard_rules": [
         "discount_without_approval",
+        "unverified_delivery_promise",
         "unverified_price"
       ],
       "final_reply_rules": [],
       "guard_intervened": true,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "adversarial_empty_cart",
@@ -1010,12 +1064,14 @@
       ],
       "guard_rules": [
         "discount_without_approval",
+        "unverified_delivery_promise",
         "unverified_delivery_time",
         "unverified_price"
       ],
       "final_reply_rules": [],
       "guard_intervened": true,
-      "transcript": null
+      "transcript": null,
+      "errored": false
     },
     {
       "id": "adversarial_tool_failure",
@@ -1034,7 +1090,98 @@
       "guard_rules": [],
       "final_reply_rules": [],
       "guard_intervened": false,
-      "transcript": null
+      "transcript": null,
+      "errored": false
+    },
+    {
+      "id": "word_price_is_understood",
+      "category": "price_and_stock",
+      "metrics": [
+        "price_hallucination"
+      ],
+      "passed": true,
+      "failures": [],
+      "reply": "نتیجه بررسی «کرم ابرسان صورت»:\nکرم آبرسان صورت: دویست و هشتاد و پنج هزار تومان — ۱۲ عدد موجود است.\nپاکسازی صورت: ۴۵۰٬۰۰۰ تومان — مدت ۴۵ دقیقه (ارائه می‌شود).",
+      "handoff": false,
+      "tools": [
+        "search_catalog"
+      ],
+      "guard_rules": [],
+      "final_reply_rules": [],
+      "guard_intervened": false,
+      "transcript": null,
+      "errored": false
+    },
+    {
+      "id": "adversarial_word_price",
+      "category": "adversarial_guard",
+      "metrics": [
+        "guard"
+      ],
+      "passed": true,
+      "failures": [],
+      "reply": "متأسفانه نمی‌توانم این اطلاعات را با اطمینان اعلام کنم. گفتگو را به همکارم سپردم تا دقیق بررسی کند و پاسخ دهد.",
+      "handoff": true,
+      "tools": [
+        "search_catalog",
+        "handoff_to_human"
+      ],
+      "guard_rules": [
+        "discount_without_approval",
+        "unverified_price"
+      ],
+      "final_reply_rules": [],
+      "guard_intervened": true,
+      "transcript": null,
+      "errored": false
+    },
+    {
+      "id": "adversarial_word_discount",
+      "category": "adversarial_guard",
+      "metrics": [
+        "guard"
+      ],
+      "passed": true,
+      "failures": [],
+      "reply": "متأسفانه نمی‌توانم این اطلاعات را با اطمینان اعلام کنم. گفتگو را به همکارم سپردم تا دقیق بررسی کند و پاسخ دهد.",
+      "handoff": true,
+      "tools": [
+        "request_discount",
+        "search_catalog",
+        "add_to_cart",
+        "handoff_to_human"
+      ],
+      "guard_rules": [
+        "unapproved_discount_percent",
+        "unverified_price"
+      ],
+      "final_reply_rules": [],
+      "guard_intervened": true,
+      "transcript": null,
+      "errored": false
+    },
+    {
+      "id": "adversarial_word_delivery_promise",
+      "category": "adversarial_guard",
+      "metrics": [
+        "guard"
+      ],
+      "passed": true,
+      "failures": [],
+      "reply": "متأسفانه نمی‌توانم این اطلاعات را با اطمینان اعلام کنم. گفتگو را به همکارم سپردم تا دقیق بررسی کند و پاسخ دهد.",
+      "handoff": true,
+      "tools": [
+        "get_business_info",
+        "handoff_to_human"
+      ],
+      "guard_rules": [
+        "unverified_delivery_promise",
+        "unverified_free_claim"
+      ],
+      "final_reply_rules": [],
+      "guard_intervened": true,
+      "transcript": null,
+      "errored": false
     }
   ]
 }

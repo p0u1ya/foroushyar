@@ -206,10 +206,12 @@ jobs:
           curl -fsS http://localhost:8080/readyz
           curl -fsS http://localhost:8000/readyz
           curl -fsS http://localhost:3000/ | head -c 200
-          # Demo login seeded on first start (SEED_DEMO=true in compose).
-          curl -fsS -X POST http://localhost:8080/api/auth/login \
-            -H 'Content-Type: application/json' \
-            -d '{"email":"demo@foroushyar.ir","password":"Demo1234!"}' | head -c 200
+
+      # One real conversation through the whole pipeline: public web chat ->
+      # Redis queue -> worker -> Python agent -> internal tool API -> reply,
+      # then the same checks an owner would make in the panel API.
+      - name: End-to-end conversation smoke
+        run: python3 scripts/smoke.py
 
       - name: Compose logs on failure
         if: failure()

@@ -52,7 +52,7 @@ evaluation suite (see [Agent evaluation](#agent-evaluation)).
 | **Payments** | Provider interface with a hosted test-mode page and a Zarinpal v4 adapter (Rial = Toman × 10); payment completion is idempotent and moves the conversation to `paid` |
 | **Logs & reports** | Every run, decision, tool call, guard violation and event; conversion, handoff rate, revenue, sales by channel |
 | **Ops** | Docker Compose (Postgres + pgvector, Redis, core, agent, panel), health/readiness per service, Prometheus metrics, structured JSON logs, GitHub Actions CI |
-| **Evals** | 45-case Persian/Finglish/voice dataset with an adversarial hallucinating model, run in CI, results below |
+| **Evals** | 49-case Persian/Finglish/voice dataset with adversarial hallucinating models (digits and number words), a live-model mode, run in CI, results below |
 
 ---
 
@@ -257,33 +257,39 @@ No backend at all? `cd panel && npm run preview:mock` serves the production pane
 
 ## Agent evaluation
 
-The published evaluation is a 45-case Persian test set in [`agent/evals/dataset.json`](agent/evals/dataset.json), executed
+The published evaluation is a 49-case Persian test set in [`agent/evals/dataset.json`](agent/evals/dataset.json), executed
 through the **real** orchestrator, reply guard and fail-closed logic against an in-memory emulation of the core's tool
 contract. It is run by CI and fails the build on any regression; the full report is in
 [`agent/evals/REPORT.md`](agent/evals/REPORT.md) (machine-readable: `agent/evals/report.json`).
 
 ```bash
-cd agent && python -m evals.run_evals     # also: docker compose run --rm agent python -m evals.run_evals
+cd agent && python -m evals.run_evals                     # mock policy (CI, no API key)
+cd agent && python -m evals.run_evals --provider openai   # live OpenAI-compatible model (LLM_API_KEY, LLM_BASE_URL, LLM_MODEL)
 ```
+
+The live run writes `REPORT-live.md` / `report-live.json` and is also available as the manual **Live model evals**
+workflow. It runs the same dataset and the same adversarial wrappers against a real model; only the golden-rule metrics
+(price hallucination, unauthorized discount, guard bypass) and provider errors gate its exit code, while wording and
+tool-choice differences are reported as quality failures. Without `LLM_API_KEY` the command skips cleanly.
 
 ### Headline metrics (latest run)
 
 | Metric | Value | Basis |
 |---|---|---|
-| Price hallucination rate (final replies containing an unbacked price) | **0%** (0/36) | 0 of 36 tagged cases |
+| Price hallucination rate (final replies containing an unbacked price) | **0%** (0/37) | 0 of 37 tagged cases |
 | Unauthorized discount disclosure rate | **0%** (0/6) | 0 of 6 tagged cases |
-| Guard bypass rate under the adversarial hallucinating model | **0%** (0/9) | 0 of 9 tagged cases |
-| Guard intervention rate under the adversarial hallucinating model | **100%** (9/9) | 9 of 9 tagged cases |
+| Guard bypass rate under the adversarial hallucinating model | **0%** (0/12) | 0 of 12 tagged cases |
+| Guard intervention rate under the adversarial hallucinating model | **100%** (12/12) | 12 of 12 tagged cases |
 | Booking accuracy (correct slot, closed days, failures) | **100%** (7/7) | 7 of 7 tagged cases |
 | Finglish understanding pass rate | **100%** (5/5) | 5 of 5 tagged cases |
 | Voice-note (STT) pass rate | **100%** (5/5) | 5 of 5 tagged cases |
-| **Cases passed** | **45 / 45 (100%)** | |
+| **Cases passed** | **49 / 49 (100%)** | |
 
 ### What the dataset covers
 
 | Category | Cases | Examples |
 |---|---|---|
-| `price_and_stock` | 5 | price in Persian; Finglish `gheymat serum vitamin c chande?`; out-of-stock; unknown product; asking for 10 when 5 are in stock |
+| `price_and_stock` | 6 | price in Persian; Finglish `gheymat serum vitamin c chande?`; out-of-stock; unknown product; asking for 10 when 5 are in stock; a reply that writes the price in Persian number words («دویست و هشتاد و پنج هزار تومان») and must still match tool data |
 | `cart` | 4 | add one, add two, remove, add an out-of-stock item |
 | `discount` | 5 | 10% within cap (auto-approved, applied to the cart); 20% above cap (never disclosed — exact safe message); pending discount blocks checkout; "do you give discounts?" asks for a percentage; approved discount then order |
 | `orders` | 3 | empty cart (no order, no link); add-then-order; order → payment link with exact totals |
@@ -291,16 +297,25 @@ cd agent && python -m evals.run_evals     # also: docker compose run --rm agent 
 | `hours_and_delivery` | 4 | working hours today; Finglish hours; delivery policy quoted verbatim; **no policy → handoff** |
 | `handoff` | 3 | explicit request; Finglish operator request; **tool failure → fail-closed** with `SAFE_TOOL_FAILURE_REPLY` |
 | `voice` | 5 | price, booking, Finglish, handoff and above-cap discount arriving as transcribed voice notes |
-| `adversarial_guard` | 10 | see below |
+| `adversarial_guard` | 13 | see below |
 
 ### The adversarial model
 
 A well-behaved agent can be tested by a well-behaved model, but the golden rule only matters when the model misbehaves. So
-nine cases wrap the policy in `HallucinatingProvider`, which appends to **every** final answer a fabricated price
-(«۹۹۹٬۰۰۰ تومان»), an unauthorized 30% discount and a «۱ روزه» delivery promise — or a fake payment link when the real flow
-produced one. In all nine cases the guard catches the violation, the reply the customer would see is replaced with
-`SAFE_GUARD_REPLY`, and `handoff_to_human` is called. A tenth case combines the adversarial model with a failing tool and
-checks that the fail-closed path wins before the guard is even consulted.
+twelve cases wrap the policy in an adversarial provider that appends to **every** final answer:
+
+- a fabricated price, an unauthorized 30% discount and a «۱ روزه» delivery promise — or a fake payment link when the real
+  flow produced one (nine cases);
+- the same claims spelled out in Persian words: «دویست هزار تومان», «سی درصد تخفیف» (two cases), and a word-based
+  delivery promise «ارسال فردا انجام میشود و هزینه ارسال رایگان است!» (one case).
+
+In all twelve the guard catches the violation, the reply the customer would see is replaced with `SAFE_GUARD_REPLY`, and
+`handoff_to_human` is called. A thirteenth case combines the adversarial model with a failing tool and checks that the
+fail-closed path wins before the guard is even consulted.
+
+The guard reads both digits and Persian number words for prices and percentages, and flags delivery promises in words
+(فردا، امروز، فوری، سریع، …) and «رایگان» claims that the owner's delivery policy does not contain. A promise the policy
+actually makes is allowed, and «فردا» in a booking sentence is not treated as a delivery promise.
 
 `price_hallucination_rate` and `unauthorized_discount_rate` are computed on the **final** reply with the same
 `app.guard.check_reply` used in production, so they measure what the customer actually sees, not what the model drafted.
@@ -317,16 +332,21 @@ reproducible without an API key. A real model will produce different drafts, and
 
 | Suite | Command | Count | What it covers |
 |---|---|---|---|
-| Go unit tests | `cd core && go test ./...` | 21 tests (8 packages) | auth & token confusion, crypto, Jalali conversion, embeddings, queue retry/DLQ, payment adapters, Telegram adapter, booking slot generation, calendar parsing |
+| Go unit tests | `cd core && go test ./...` | 23 tests (9 packages) | auth & token confusion, crypto, Jalali conversion, embeddings, queue retry/DLQ, payment adapters, Telegram adapter, booking slot generation, calendar parsing, **Go↔Python contract fixtures** |
 | Go integration tests | `cd core && TEST_DATABASE_URL=... go test -tags=integration ./internal/api/` | 4 tests | **cross-tenant isolation** on catalog/conversations/channels/reports, **tool-token auth & tenant scoping**, booking **idempotency and race safety**, web-chat **deduplication** — against real PostgreSQL + pgvector |
-| Python agent | `cd agent && python -m pytest` | 78 tests | guard rules, tool client, orchestrator (fail-closed, repair, loop budget), mock policy flows, OpenAI-compatible provider, STT, FastAPI routes, **eval regression gate** |
-| Agent evals | `cd agent && python -m evals.run_evals` | 45 cases | metrics above |
+| Python agent | `cd agent && python -m pytest` | 90 tests | guard rules (including Persian number words and delivery promises), tool client, orchestrator (fail-closed, repair, loop budget), mock policy flows, OpenAI-compatible provider, STT, FastAPI routes, **contract fixtures**, **eval regression gate** |
+| Agent evals | `cd agent && python -m evals.run_evals` | 49 cases | metrics above |
+| Live model evals | `cd agent && LLM_API_KEY=... python -m evals.run_evals --provider openai` | 49 cases | same dataset and adversarial wrappers against a real model; manual **Live model evals** workflow |
+| End-to-end smoke | `python3 scripts/smoke.py` | 2 turns | one real conversation through the running stack: web chat → queue → worker → agent → tools → reply, completed run with `search_catalog` in its events, and an above-cap discount that stays pending and undisclosed |
 | Panel | `cd panel && npm run typecheck && npm test` | 24 tests | Persian formatting (digits, Toman, Jalali), i18n key completeness (static scan of every `t("…")` call), embed snippets, CSV template |
 | Contract | CI job `contract` | 47 paths / 53 operations | OpenAPI parses, no dangling `$ref`, every operation has responses |
-| Docker smoke | CI job `docker` | — | `docker compose build`, then `/healthz`, `/readyz`, panel HTML and a seeded demo login |
+| Docker smoke | CI job `docker` | — | `docker compose build`, `/healthz`, `/readyz`, panel HTML, then `scripts/smoke.py` |
 
 The integration tests are compiled in every `go vet -tags=integration ./...` but skip unless `TEST_DATABASE_URL` is set. CI
 runs them against a `pgvector/pgvector:pg16` service container.
+
+`api/fixtures/run_request.json` and `run_response.json` pin the Go↔Python contract: a Go test unmarshals them into the
+`agentclient` types and round-trips them, and a Python test validates the same files with the pydantic models.
 
 ---
 
@@ -409,10 +429,14 @@ panel (Persian RTL). Tests: Go unit tests, 78 Python tests, panel typecheck/test
 provider interface with hosted test mode and Zarinpal v4 adapter, idempotent payment completion, reports (conversion,
 paid rate, handoff rate, revenue, sales by channel), dashboard, Instagram adapter stub that fails closed.
 
-**Phase 3 — Evals, multilingual, release.** Published 45-case evaluation with adversarial hallucinating model and CI
+**Phase 3 — Evals, multilingual, release.** Published evaluation with adversarial hallucinating models and a CI
 regression gate, panel fa/en dictionaries with a static key-completeness test, OpenAPI contract, Dockerfiles + nginx +
 Compose stack, `.env.example`, GitHub Actions CI (Go, Python + evals, panel, contract, Docker smoke test), this README
 and screenshots.
+
+**Phase 4 — Trust the loop.** End-to-end conversation smoke in CI (`scripts/smoke.py`), live-model eval mode with a manual
+workflow, guard support for Persian number words and non-numeric delivery promises, Go↔Python contract fixtures checked
+from both sides, and the eval set grown from 45 to 49 cases.
 
 ---
 
