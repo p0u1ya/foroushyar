@@ -65,7 +65,15 @@ _DISCOUNT = ("تخفیف", "درصد")
 _HOURS = ("ساعت کاری", "ساعات کاری", "ساعت کار", "باز هستید", "بازید", "تعطیل", "چه ساعتی")
 _POLICY = ("شرایط ارسال", "هزینه ارسال", "سیاست ارسال", "پست", "تحویل", "چند روز")
 _DELIVERY_WORDS = ("ارسال", "پست", "تحویل")
-_DELIVERY_FIELDS = ("ادرس", "گیرنده", "کد پستی")
+# Phone or any of these markers means the customer is giving delivery details
+# (a bare address like «تهران، خیابان طالقانی، کوچه دوم، پلاک ۸» has no phone).
+_DELIVERY_FIELDS = (
+    "ادرس", "گیرنده", "کد پستی", "خیابان", "کوچه", "پلاک", "واحد", "طبقه", "بلوار", "میدان",
+    "شهرستان", "استان", "به نام",
+)
+# Short confirmations ("بله") after the assistant offered to place the order.
+_CONFIRM = ("بله", "اره", "آره", "باشه", "حتما", "بلی", "اوکی", "ok", "okay", "yes", "قبوله", "میخوام")
+_ORDER_OFFER = ("ثبت", "سفارش", "سبد", "لینک پرداخت", "نهایی", "بفرستم", "براتون")
 
 
 def _has(norm: str, words: Iterable[str]) -> bool:
@@ -75,7 +83,7 @@ def _has(norm: str, words: Iterable[str]) -> bool:
     return False
 
 
-def _detect_groups(norm: str) -> set[str]:
+def _detect_groups(norm: str, last_assistant: str = "") -> set[str]:
     """Map the customer's current message to the intent groups it needs."""
     if _has(norm, _HUMAN):
         return set()  # handoff only
@@ -104,6 +112,19 @@ def _detect_groups(norm: str) -> set[str]:
     # "Cancel my order" is not an agent tool: escalate straight away.
     if _has(norm, _CANCEL) and _has(norm, _ORDER) and not _has(norm, _BOOKING):
         return set()
+
+    # "بله" in reply to "shall I place the order for you?" continues the order
+    # flow even though the message itself has no order keyword.
+    if (
+        not wants_booking
+        and not wants_my_appointments
+        and len(norm.split()) <= 3
+        and _has(norm, _CONFIRM)
+        and _has(normalize_text(last_assistant), _ORDER_OFFER)
+    ):
+        wants_add = True
+        wants_order = True
+        wants_delivery_fields = False
 
     if wants_cancel_appointment or wants_my_appointments:
         groups.add("my_appointments")
@@ -145,6 +166,16 @@ def _intent_names(groups: set[str]) -> list[str]:
     return names
 
 
+# Priority-ordered follow-up sets for compact mode. The most needed tools come
+# first; the orchestrator's byte budget drops schemas from the end (the least
+# needed) when a request would otherwise exceed 8 KB, and handoff is always
+# kept. Order flows keep search_catalog available at every step so the model
+# can look up the right item id instead of guessing one from memory.
+_CHAIN_ADD = ["add_to_cart", "get_cart", "place_order", "set_delivery_info", "create_payment_link", "search_catalog", "remove_from_cart"]
+_CHAIN_CART = ["search_catalog", "add_to_cart", "place_order", "set_delivery_info", "create_payment_link", "get_cart", "remove_from_cart"]
+_CHAIN_DELIVERY = ["get_cart", "place_order", "create_payment_link", "set_delivery_info", "search_catalog", "add_to_cart"]
+
+
 def _step_names(groups: set[str], called: list[str]) -> list[str]:
     """Tools still needed after the tools that already succeeded, in call order."""
     last = called[-1]
@@ -153,52 +184,45 @@ def _step_names(groups: set[str], called: list[str]) -> list[str]:
     wants_booking = "booking" in groups
     wants_appointments = "my_appointments" in groups
     wants_discount = "discount" in groups
+    # A delivery message ("0999…") or a confirmation ("بله") carries no order
+    # keyword, but the tools already called in this run show we are in an
+    # order flow — keep the whole order chain available.
+    in_order_flow = (
+        wants_cart
+        or wants_order
+        or "delivery" in groups
+        or any(t in called for t in ("set_delivery_info", "get_cart", "add_to_cart", "remove_from_cart", "place_order"))
+    )
 
     if last in ("create_payment_link", "book_appointment", "cancel_appointment"):
         return []  # flow finished: the model only needs to reply
     if last == "place_order":
-        # set_delivery_info stays available: place_order may have answered
-        # missing_delivery_info and the details may already be in the history.
-        return ["set_delivery_info", "create_payment_link"] if wants_order else []
+        # place_order may have answered missing_delivery_info or empty_cart;
+        # keep the tools needed to recover or to continue to payment.
+        return ["create_payment_link", "set_delivery_info", "get_cart", "search_catalog", "add_to_cart"]
     if last == "get_cart":
-        if wants_order:
-            return ["place_order", "set_delivery_info", "create_payment_link", "get_cart"]
-        return ["get_cart", "add_to_cart", "remove_from_cart"]
+        return list(_CHAIN_CART)
     if last == "set_delivery_info":
-        # Delivery details are collected for an order, so the order tools stay
-        # available even when this message did not repeat "order". If the
-        # customer is also shopping, the catalog/cart tools stay too.
-        if wants_cart:
-            return ["search_catalog", "add_to_cart", "get_cart", "place_order", "set_delivery_info", "create_payment_link"]
-        return ["get_cart", "place_order", "set_delivery_info", "create_payment_link"]
+        # Delivery details are collected for an order, so the order chain stays
+        # available even when this message did not repeat "order".
+        return list(_CHAIN_DELIVERY)
     if last == "check_availability":
         return ["check_availability", "book_appointment"]
     if last == "get_my_appointments":
         return ["get_my_appointments", "cancel_appointment"] if wants_appointments else []
     if last in ("search_catalog", "get_catalog_item"):
         if wants_booking:
-            return ["get_business_info", "search_catalog", "check_availability", "book_appointment"]
-        if wants_cart:
-            if wants_order:
-                return ["add_to_cart", "get_cart", "place_order", "set_delivery_info", "create_payment_link", "search_catalog"]
-            return ["add_to_cart", "remove_from_cart", "get_cart", "get_catalog_item", "search_catalog"]
-        if wants_order:
-            return ["get_cart", "place_order", "set_delivery_info", "create_payment_link", "search_catalog"]
-        if wants_discount:
-            return ["request_discount", "get_catalog_item", "search_catalog"]
+            return ["search_catalog", "get_business_info", "check_availability", "book_appointment"]
+        if wants_discount and not in_order_flow:
+            return ["request_discount", "search_catalog", "get_catalog_item", "add_to_cart", "get_cart", "place_order"]
+        if in_order_flow:
+            return list(_CHAIN_ADD)
         return ["search_catalog", "get_catalog_item"]
     if last in ("add_to_cart", "remove_from_cart"):
-        if wants_order:
-            return ["get_cart", "place_order", "set_delivery_info", "create_payment_link"]
-        return ["get_cart", "add_to_cart", "remove_from_cart"]
+        return list(_CHAIN_ADD)
     if last == "request_discount":
-        if wants_cart:
-            names = ["search_catalog", "add_to_cart", "get_cart"]
-            if wants_order:
-                names += ["place_order", "set_delivery_info", "create_payment_link"]
-            return names
-        if wants_order:
-            return ["get_cart", "place_order", "set_delivery_info", "create_payment_link"]
+        if wants_cart or wants_order:
+            return ["search_catalog", "add_to_cart", "get_cart", "place_order", "set_delivery_info", "create_payment_link"]
         return []
     if last == "get_business_info":
         if wants_booking:
@@ -214,17 +238,24 @@ def _handoff_only(norm: str) -> bool:
     return _has(norm, _CANCEL) and _has(norm, _ORDER) and not _has(norm, _BOOKING)
 
 
-def select_tools(text: str, called: Iterable[str] | None = None, *, limit: int = MAX_TOOLS) -> list[dict[str, Any]]:
+def select_tools(
+    text: str,
+    called: Iterable[str] | None = None,
+    *,
+    limit: int = MAX_TOOLS,
+    last_assistant: str = "",
+) -> list[dict[str, Any]]:
     """Return the compact tool schemas to send for the current step.
 
     ``text`` is the customer's current message; ``called`` holds the names of
-    tools that already succeeded in this run, in call order.
+    tools that already succeeded in this run, in call order; ``last_assistant``
+    is the previous bot reply (used to recognise confirmations like «بله»).
     """
     history = list(called or [])
     norm = normalize_text(text or "")
     if _handoff_only(norm):
         return [TOOLS_BY_NAME[HANDOFF]]
-    groups = _detect_groups(norm)
+    groups = _detect_groups(norm, last_assistant)
     names = _step_names(groups, history) if history else _intent_names(groups)
 
     budget = max(1, limit - 1)  # one slot is always kept for handoff
@@ -233,6 +264,8 @@ def select_tools(text: str, called: Iterable[str] | None = None, *, limit: int =
     return [TOOLS_BY_NAME[name] for name in dict.fromkeys(chosen)]
 
 
-def tool_names(text: str, called: Iterable[str] | None = None, *, limit: int = MAX_TOOLS) -> list[str]:
+def tool_names(
+    text: str, called: Iterable[str] | None = None, *, limit: int = MAX_TOOLS, last_assistant: str = ""
+) -> list[str]:
     """Names only (used by tests and logs)."""
-    return [t["function"]["name"] for t in select_tools(text, called, limit=limit)]
+    return [t["function"]["name"] for t in select_tools(text, called, limit=limit, last_assistant=last_assistant)]

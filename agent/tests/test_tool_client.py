@@ -83,3 +83,25 @@ def test_timeout_becomes_tool_timeout():
     env = make_client(handler).call("get_cart")
     assert env["ok"] is False
     assert env["error"]["code"] == "tool_timeout"
+
+
+def test_empty_optional_strings_are_dropped_like_omitted_fields():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, json.loads(request.content.decode("utf-8"))))
+        return httpx.Response(200, json={"ok": True, "data": {"created": True}})
+
+    client = make_client(handler)
+    # {"order_id": ""} must behave exactly like omitting order_id.
+    assert client.call("create_payment_link", {"order_id": ""})["ok"] is True
+    assert client.call("create_payment_link", {"order_id": "  "})["ok"] is True
+    assert client.call("search_catalog", {"query": "کرم", "kind": ""})["ok"] is True
+    assert seen == [
+        ("/internal/tools/payments/link", {}),
+        ("/internal/tools/payments/link", {}),
+        ("/internal/tools/catalog/search", {"query": "کرم"}),
+    ]
+    # A required empty string is still rejected before the network.
+    env = client.call("search_catalog", {"query": ""})
+    assert env["ok"] is False and env["error"]["code"] == "bad_arguments"

@@ -63,7 +63,43 @@ def test_delivery_details_offer_only_set_delivery_info():
 
 def test_follow_up_after_delivery_offers_order_tools():
     names = tool_names("نام علی رضایی شماره ۰۹۱۲۱۲۳۴۵۶۷ آدرس تهران", called=["set_delivery_info"])
-    assert names == ["get_cart", "place_order", "set_delivery_info", "create_payment_link", "handoff_to_human"]
+    assert names == [
+        "get_cart", "place_order", "create_payment_link", "set_delivery_info", "search_catalog", "add_to_cart", "handoff_to_human",
+    ]
+
+
+def test_address_without_phone_or_the_word_address_offers_set_delivery_info():
+    # The live failure: a bare address got catalog tools, so set_delivery_info
+    # was never offered in compact mode.
+    names = tool_names("عرشیا عباسی, تهران, خیابان طالقانی, کوچه دوم, پلاک 8")
+    assert names == ["set_delivery_info", "handoff_to_human"]
+
+
+def test_phone_follow_up_keeps_search_and_order_chain_after_get_cart():
+    # The live failure: after get_cart returned an empty cart the model saw
+    # add_to_cart but no search_catalog, so it guessed a stale item id.
+    names = tool_names("09999033539", called=["set_delivery_info", "get_cart"])
+    assert names[0] == "search_catalog" and "add_to_cart" in names and "place_order" in names
+    assert "create_payment_link" in names and "set_delivery_info" in names
+    assert names[-1] == "handoff_to_human"
+    assert len(names) <= MAX_TOOLS
+
+
+def test_confirmation_after_order_offer_enters_the_order_flow():
+    offer = "کرم آبرسان صورت نایسین موجوده و قیمتش ۳۲۰٬۰۰۰ تومانه. مایلید براتون ثبتش کنم؟"
+    names = tool_names("بله", last_assistant=offer)
+    assert {"search_catalog", "add_to_cart", "place_order", "set_delivery_info", "create_payment_link"} <= set(names)
+    # After the search, the model can add to cart and continue to payment.
+    after = tool_names("بله", called=["search_catalog"], last_assistant=offer)
+    assert after[0] == "add_to_cart" and "place_order" in after and "search_catalog" in after
+    # Without an order offer, "بله" stays a normal message.
+    assert tool_names("بله") == ["search_catalog", "get_catalog_item", "handoff_to_human"]
+
+
+def test_order_flow_keeps_search_available_after_search_in_delivery_context():
+    names = tool_names("09999033539", called=["set_delivery_info", "get_cart", "search_catalog"])
+    assert "add_to_cart" in names and "place_order" in names and "create_payment_link" in names
+    assert names[-1] == "handoff_to_human"
 
 
 def test_follow_up_after_search_keeps_browse_only():
@@ -76,11 +112,10 @@ def test_follow_up_narrows_as_the_order_flow_progresses():
     text = "سرم ویتامین سی رو اضافه کن و سفارش رو ثبت کن به نام سارا محمدی ۰۹۱۲۳۴۵۶۷۸۹ آدرس تهران"
     assert "add_to_cart" in tool_names(text, called=["set_delivery_info", "search_catalog"])
     assert "place_order" in tool_names(text, called=["search_catalog", "add_to_cart"])
-    assert tool_names(text, called=["add_to_cart", "get_cart"]) == [
-        "place_order", "set_delivery_info", "create_payment_link", "get_cart", "handoff_to_human",
-    ]
+    after_get_cart = tool_names(text, called=["add_to_cart", "get_cart"])
+    assert after_get_cart[0] == "search_catalog" and "place_order" in after_get_cart and "add_to_cart" in after_get_cart
     assert tool_names(text, called=["get_cart", "place_order"]) == [
-        "set_delivery_info", "create_payment_link", "handoff_to_human",
+        "create_payment_link", "set_delivery_info", "get_cart", "search_catalog", "add_to_cart", "handoff_to_human",
     ]
     assert tool_names(text, called=["place_order", "create_payment_link"]) == ["handoff_to_human"]
 

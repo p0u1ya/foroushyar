@@ -1091,6 +1091,9 @@ paths:
     post:
       tags: [tools]
       summary: Create (or reuse) a payment link for an order
+      description: |
+        Omit `order_id` (or send an empty string) to reuse the latest pending order of this conversation;
+        when there is none the response is `created=false, reason=no_pending_order`.
       security:
         - toolBearer: []
       requestBody:
@@ -1099,9 +1102,8 @@ paths:
           application/json:
             schema:
               type: object
-              required: [order_id]
               properties:
-                order_id: { type: string }
+                order_id: { type: string, description: Order id from place_order; optional }
       responses:
         "200":
           description: Payment link or already-paid notice
@@ -2118,7 +2120,7 @@ components:
             test_mode: { type: boolean }
             status: { type: string }
             already_paid: { type: boolean }
-            reason: { type: string, enum: [order_expired, order_cancelled], description: "Why no link was created" }
+            reason: { type: string, enum: [order_expired, order_cancelled, no_pending_order], description: "Why no link was created" }
             message: { type: string }
     ToolAvailability:
       type: object

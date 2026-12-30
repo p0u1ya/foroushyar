@@ -309,12 +309,20 @@ def test_compact_mode_order_flow_narrows_tools_every_step(settings):
     make_orch(compact_settings(settings), provider).run(make_req(text), core)
     seen = provider.tools_seen
     assert len(seen) == 7
+    # Step 1: order + cart + delivery tools, never all 15.
     assert "search_catalog" in seen[0] and "place_order" in seen[0] and "get_catalog_item" not in seen[0]
+    assert len(seen[0]) <= 9
+    # After delivery details: the order chain with search_catalog stays available.
     assert {"search_catalog", "add_to_cart", "place_order", "create_payment_link"} <= set(seen[1])
     assert "add_to_cart" in seen[2] and "get_catalog_item" not in seen[2]
-    assert set(seen[3]) == {"get_cart", "place_order", "set_delivery_info", "create_payment_link", "handoff_to_human"}
-    assert set(seen[4]) == {"place_order", "set_delivery_info", "create_payment_link", "get_cart", "handoff_to_human"}
-    assert set(seen[5]) == {"set_delivery_info", "create_payment_link", "handoff_to_human"}
+    # After add_to_cart / get_cart: search_catalog is still there so the model
+    # never has to guess an item id (the live failure).
+    assert "search_catalog" in seen[3] and "place_order" in seen[3] and "add_to_cart" in seen[3]
+    assert "search_catalog" in seen[4] and "place_order" in seen[4] and "add_to_cart" in seen[4]
+    # After place_order: payment link + delivery info stay; the optional recovery
+    # tools (search/add) are dropped first by the 8 KB budget on this long run.
+    assert {"create_payment_link", "set_delivery_info", "handoff_to_human"} <= set(seen[5])
+    assert len(seen[5]) <= 6 and seen[5][-1] == "handoff_to_human"
     assert seen[6] == ["handoff_to_human"]
     for step in range(len(provider.calls)):
         tools = [t for t in TOOL_SPECS_COMPACT if t["function"]["name"] in seen[step]]
@@ -334,8 +342,10 @@ def test_compact_mode_delivery_follow_up_offers_order_tools(settings):
     make_orch(compact_settings(settings), provider).run(make_req("علی رضایی ۰۹۱۲۱۲۳۴۵۶۷ تهران خیابان ولیعصر پلاک ۱۰"), core)
     assert provider.tools_seen[0] == ["set_delivery_info", "handoff_to_human"]
     assert "place_order" in provider.tools_seen[1] and "create_payment_link" in provider.tools_seen[1]
-    assert "search_catalog" not in provider.tools_seen[1]
-    assert len(provider.tools_seen[1]) <= 6
+    # search_catalog stays available after delivery details: the cart may be
+    # empty and the product was only discussed earlier (in text history).
+    assert "search_catalog" in provider.tools_seen[1] and "add_to_cart" in provider.tools_seen[1]
+    assert len(provider.tools_seen[1]) <= 8
 
 
 def test_compact_mode_fits_budget_even_with_huge_current_message(settings):
@@ -437,3 +447,33 @@ def test_gate_blocks_political_messages_even_with_a_product_word(settings):
     resp = make_orch(settings, provider).run(make_req("درباره انتخابات نظرت چیه؟ راستی قیمت کرم آبرسان چنده؟"), core)
     assert resp.reply == OFF_TOPIC_REPLY and resp.handoff is False
     assert provider.calls == [] and core.calls == []
+
+
+def test_compact_mode_yes_after_order_offer_can_add_and_order(settings):
+    core = FakeCore()
+    provider = ScriptedProvider(
+        [
+            call("search_catalog", query="کرم آبرسان صورت", kind="product", limit=3),
+            call("add_to_cart", item_id="p1", quantity=1),
+            final("باشه"),
+        ]
+    )
+    req = make_req("بله").model_copy(
+        update={"history": [HistoryMessage(role="user", content="قیمت کرم آبرسان چنده؟"), HistoryMessage(role="assistant", content="کرم آبرسان صورت موجوده و قیمتش ۲۸۵٬۰۰۰ تومانه. مایلید براتون ثبتش کنم؟")]}
+    )
+    make_orch(compact_settings(settings), provider).run(req, core)
+    assert "search_catalog" in provider.tools_seen[0] and "add_to_cart" in provider.tools_seen[0]
+    assert "place_order" in provider.tools_seen[0] and "create_payment_link" in provider.tools_seen[0]
+    assert "add_to_cart" in provider.tools_seen[1] and "place_order" in provider.tools_seen[1]
+
+
+def test_compact_mode_fit_tools_drops_optional_schemas_to_stay_under_budget():
+    from app.orchestrator import fit_tools
+    from app.tool_specs import TOOL_SPECS_COMPACT
+
+    tools = list(TOOL_SPECS_COMPACT)
+    msgs = [{"role": "system", "content": "x" * 6000}, {"role": "user", "content": "y" * 200}]
+    trimmed = fit_tools(msgs, tools)
+    assert 1 <= len(trimmed) < len(tools)
+    assert trimmed[-1]["function"]["name"] == "handoff_to_human"
+    assert payload_bytes(msgs, trimmed) <= MAX_REQUEST_BYTES

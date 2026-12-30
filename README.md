@@ -247,7 +247,8 @@ JOB_RETRY_BACKOFF=30s
   - conversation history is trimmed to the last 4 messages (180 chars each) plus a one-line summary of older ones.
   With a 20-message history a price question drops from ~24.9 KB (production) to ~5.6 KB, and across the 69 published
   eval cases (218 LLM calls, including a full add-to-cart → order → payment-link run) the largest compact request is
-  7.8 KB with an average of 4.6 KB. The guard-repair turn sends no tools at all. **In production leave it `false` (the
+  8.0 KB with an average of 4.9 KB; `fit_tools` drops the least-needed schemas (never `handoff_to_human`) when a long
+  order flow would otherwise cross 8 KB. The guard-repair turn sends no tools at all. **In production leave it `false` (the
   default):** the agent then sends the full 17-rule prompt, all 15 tools with full descriptions and the full history
   window, exactly as before. Abuse, off-topic and noise messages are stopped by the message gate before any LLM request
   in both modes, so they never count against the budget or the API bill.
@@ -423,8 +424,8 @@ reproducible without an API key. A real model will produce different drafts, and
 | Suite | Command | Count | What it covers |
 |---|---|---|---|
 | Go unit tests | `cd core && go test ./...` | 27 tests (9 packages) | auth & token confusion, crypto, Jalali conversion, embeddings, queue retry/DLQ, payment adapters, Telegram adapter, booking slot generation, calendar parsing, phone normalisation & delivery validation, reminder text & date parsing, **Go↔Python contract fixtures** |
-| Go integration tests | `cd core && TEST_DATABASE_URL=... go test -tags=integration ./internal/api/` | 6 tests | **cross-tenant isolation** on catalog/conversations/channels/reports, **tool-token auth & tenant scoping**, booking **idempotency and race safety**, web-chat **deduplication**, **order lifecycle** (delivery required, expiry restores stock, late payment re-takes or flags, cancel/fulfil, cross-tenant order access), **appointments & notifications** (owner list/cancel/complete, customer list/cancel tools, reminder sweeps, Telegram linking, webhook + Telegram notifications, dedupe) — against real PostgreSQL + pgvector |
-| Python agent | `cd agent && python -m pytest` | 242 tests | guard rules (including Persian number words, delivery promises and profanity in replies), **pre-LLM message gate** (profanity/insults/threats, politics/religion/prompt-injection/off-task, noise, false-positive words like «هر کس»، «کسی»، «کونگ فو»، «گوهر»، «kon», «جنگ با چین و چروک»), tool client, orchestrator (fail-closed, repair, loop budget, one-attempt LLM failure handoff, gate short-circuit without LLM call, compact mode request budget < 8 KB), compact tool routing (per-intent tool subsets, step-by-step narrowing, caps), mock policy flows (delivery details, appointment list/cancel), OpenAI-compatible provider, STT, FastAPI routes, **contract fixtures**, **eval regression gate (full and compact mode)** |
+| Go integration tests | `cd core && TEST_DATABASE_URL=... go test -tags=integration ./internal/api/` | 7 tests | **cross-tenant isolation** on catalog/conversations/channels/reports, **tool-token auth & tenant scoping**, booking **idempotency and race safety**, web-chat **deduplication**, **order lifecycle** (delivery required, expiry restores stock, late payment re-takes or flags, cancel/fulfil, cross-tenant order access), **payment link with omitted order_id** (latest pending order of the conversation, blank id resends the same link, other conversations/tenants get `no_pending_order`), **appointments & notifications** (owner list/cancel/complete, customer list/cancel tools, reminder sweeps, Telegram linking, webhook + Telegram notifications, dedupe) — against real PostgreSQL + pgvector |
+| Python agent | `cd agent && python -m pytest` | 249 tests | guard rules (including Persian number words, delivery promises and profanity in replies), **pre-LLM message gate** (profanity/insults/threats, politics/religion/prompt-injection/off-task, noise, false-positive words like «هر کس»، «کسی»، «کونگ فو»، «گوهر»، «kon», «جنگ با چین و چروک»), tool client, orchestrator (fail-closed, repair, loop budget, one-attempt LLM failure handoff, gate short-circuit without LLM call, compact mode request budget < 8 KB), compact tool routing (per-intent tool subsets, step-by-step narrowing that keeps `search_catalog` + the order chain in order flows, «بله» confirmations, address-only delivery messages, 8 KB tool trimming), empty optional tool args dropped (`order_id: ""` = omitted), mock policy flows (delivery details, appointment list/cancel), OpenAI-compatible provider, STT, FastAPI routes, **contract fixtures**, **eval regression gate (full and compact mode)** |
 | Agent evals | `cd agent && python -m evals.run_evals` | 69 cases | metrics above |
 | Live model evals | `cd agent && LLM_API_KEY=... python -m evals.run_evals --provider openai` | 69 cases | same dataset and adversarial wrappers against a real model; manual **Live model evals** workflow |
 | End-to-end smoke | `python3 scripts/smoke.py` | 6 turns | one real conversation through the running stack: web chat → queue → worker → agent → tools → reply; price quote, completed run with `search_catalog` in its events, an above-cap discount that stays pending and undisclosed, then add-to-cart → order refused without delivery details → delivery saved → order placed with a payment link → stock reserved → owner cancels and stock returns |
@@ -589,6 +590,19 @@ run log shows them without any provider cost. The guard gained `profanity_in_rep
 and both system prompts gained stay-on-shop and no-abuse rules for messages that slip past the keyword lists. Evals
 cover 12 new cases (including the exact screenshot message, the mixed abuse + price question, a civil complaint that
 must still take the normal handoff path and «کرم آبرسان ساخت آمریکا دارید؟» which must still be answered).
+
+**Order-flow fixes after live testing.** A live order stalled and handed off: the customer's address message was
+routed to catalog tools (the router only recognised «آدرس»/«گیرنده»/a phone, not «خیابان/کوچه/پلاک»), the confirmation
+«بله» after a price quote was routed to browse-only tools (no `add_to_cart`), and after `get_cart` returned an empty
+cart the model was offered `add_to_cart` without `search_catalog`, so it called `add_to_cart` with a stale item id from
+an earlier turn; the core answered `item_not_found`, and the fail-closed rule handed the chat to a human. A second live
+handoff («چطور پرداخت کنم؟») came from `create_payment_link` rejecting an omitted/blank `order_id` even though the tool
+spec promises "latest pending order of this conversation". Fixes: the compact router now detects bare address messages,
+treats a short confirmation after an order offer as an order flow, and keeps `search_catalog` plus the whole order chain
+available after every order-flow step (with `fit_tools` trimming optional schemas to stay under 8 KB); the tool client
+drops empty optional strings so `{"order_id": ""}` means omitted; the core resolves an omitted/blank `order_id` to the
+latest pending order of the conversation (or answers `no_pending_order`), covered by a new integration test; and both
+prompts gained a "never guess item_id/order_id; search first" rule.
 
 ---
 

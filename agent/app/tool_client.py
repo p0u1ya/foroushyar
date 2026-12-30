@@ -58,6 +58,10 @@ class ToolClient:
                     return {}, f"مقدار {key} باید عدد صحیح باشد"
             if isinstance(value, str):
                 value = value.strip()
+                # An empty optional string means "omitted" (models often send
+                # {"order_id": ""} instead of leaving the field out).
+                if value == "" and key not in REQUIRED_ARGS.get(name, set()):
+                    continue
             clean[key] = value
         for req in REQUIRED_ARGS.get(name, set()):
             if req not in clean or (isinstance(clean[req], str) and clean[req] == ""):

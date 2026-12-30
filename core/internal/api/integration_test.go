@@ -1124,6 +1124,68 @@ func newHookServer(t *testing.T) (*httptest.Server, *hookCapture) {
 	return srv, hc
 }
 
+// TestIntegrationPaymentLinkLatestPending covers the documented create_payment_link
+// behaviour: when order_id is omitted (or blank) the latest pending order of the
+// conversation is used, so a model that does not repeat the id still gets the link.
+func TestIntegrationPaymentLinkLatestPending(t *testing.T) {
+	e := setup(t)
+	a := e.signup("کلینیک آرام")
+	productID := e.createCatalogItem(a, map[string]any{
+		"kind": "product", "name": "کرم آبرسان صورت", "description": "آبرسان", "price_toman": 285000, "stock": 5, "active": true,
+	})
+	_, key := e.createWebChannel(a)
+	convID := e.webchatVisitor(key)
+
+	// No order yet: an omitted order_id answers no_pending_order instead of failing.
+	data := e.toolCall(a, convID, "/payments/link", map[string]any{})
+	if data["created"] != false || str(data, "reason") != "no_pending_order" {
+		t.Fatalf("expected no_pending_order, got %v", data)
+	}
+
+	data = e.toolCall(a, convID, "/cart/add", map[string]any{"item_id": productID, "quantity": 1})
+	if data["added"] != true {
+		t.Fatalf("add_to_cart failed: %v", data)
+	}
+	data = e.toolCall(a, convID, "/delivery-info", map[string]any{
+		"recipient_name": "سارا محمدی", "phone": "09123456789", "city": "تهران", "address": "خیابان ولیعصر، پلاک ۱۰",
+	})
+	if data["saved"] != true {
+		t.Fatalf("delivery info not saved: %v", data)
+	}
+	data = e.toolCall(a, convID, "/orders", map[string]any{})
+	if data["placed"] != true {
+		t.Fatalf("place_order failed: %v", data)
+	}
+	orderID := str(obj(data, "order"), "order_id")
+
+	// Omitted order_id -> the latest pending order of this conversation.
+	link := e.toolCall(a, convID, "/payments/link", map[string]any{})
+	if link["created"] != true || str(link, "order_id") != orderID || str(link, "payment_url") == "" {
+		t.Fatalf("omitted order_id did not create a link for the latest pending order %s: %v", orderID, link)
+	}
+	paymentID := str(link, "payment_id")
+
+	// A blank order_id behaves the same and resends the existing link.
+	again := e.toolCall(a, convID, "/payments/link", map[string]any{"order_id": ""})
+	if again["created"] != false || again["existing"] != true || str(again, "payment_id") != paymentID || str(again, "order_id") != orderID {
+		t.Fatalf("blank order_id should return the existing link: %v", again)
+	}
+
+	// Another conversation (and another tenant) never sees this order.
+	otherConv := e.webchatVisitor(key)
+	other := e.toolCall(a, otherConv, "/payments/link", map[string]any{})
+	if other["created"] != false || str(other, "reason") != "no_pending_order" {
+		t.Fatalf("another conversation should not reuse the pending order: %v", other)
+	}
+	b := e.signup("فروشگاه دوم")
+	_, keyB := e.createWebChannel(b)
+	convB := e.webchatVisitor(keyB)
+	foreign := e.toolCall(b, convB, "/payments/link", map[string]any{})
+	if foreign["created"] != false || str(foreign, "reason") != "no_pending_order" {
+		t.Fatalf("another tenant should not see the pending order: %v", foreign)
+	}
+}
+
 // TestIntegrationAppointmentsAndNotifications covers the owner's appointment
 // API, the customer-facing appointment tools, reminder sweeps and owner
 // notifications through a webhook sink and a linked Telegram chat.

@@ -244,8 +244,24 @@ func (s *Server) toolCreatePaymentLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	start := s.now()
+	// The tool spec promises: "If order_id is omitted, the latest pending order
+	// of this conversation is used." Resolve a blank/omitted id here so a
+	// model that omits it (or sends "") never gets a bad_request failure.
+	orderID := strings.TrimSpace(req.OrderID)
+	if orderID == "" {
+		err := s.pool.QueryRow(r.Context(), `SELECT id FROM orders WHERE business_id=$1 AND conversation_id=$2 AND status='pending_payment' ORDER BY created_at DESC LIMIT 1`, c.Bid, c.Cid).Scan(&orderID)
+		if dbNotFound(err) {
+			empty := map[string]any{"created": false, "reason": "no_pending_order", "message": "سفارش در انتظار پرداختی برای این گفتگو وجود ندارد."}
+			s.writeToolResult(w, r.Context(), c, "create_payment_link", req, empty, false, start, nil)
+			return
+		}
+		if err != nil {
+			s.writeToolResult(w, r.Context(), c, "create_payment_link", req, nil, false, start, err)
+			return
+		}
+	}
 	data, cached, err := s.idempotent(r.Context(), c, "create_payment_link", req, func() (any, error) {
-		if _, err := uuid.Parse(req.OrderID); err != nil {
+		if _, err := uuid.Parse(orderID); err != nil {
 			return nil, terr(http.StatusBadRequest, "bad_request", "شناسه سفارش نامعتبر است")
 		}
 		ctx := r.Context()
@@ -257,7 +273,7 @@ func (s *Server) toolCreatePaymentLink(w http.ResponseWriter, r *http.Request) {
 		var status string
 		var total int64
 		var expiresAt *time.Time
-		err = tx.QueryRow(ctx, `SELECT status,total_toman,expires_at FROM orders WHERE id=$1 AND business_id=$2 FOR UPDATE`, req.OrderID, c.Bid).Scan(&status, &total, &expiresAt)
+		err = tx.QueryRow(ctx, `SELECT status,total_toman,expires_at FROM orders WHERE id=$1 AND business_id=$2 FOR UPDATE`, orderID, c.Bid).Scan(&status, &total, &expiresAt)
 		if dbNotFound(err) {
 			return nil, terr(http.StatusNotFound, "order_not_found", "این سفارش در فروشگاه شما وجود ندارد")
 		}
@@ -265,24 +281,24 @@ func (s *Server) toolCreatePaymentLink(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		if status == "paid" || status == "fulfilled" {
-			return map[string]any{"created": false, "already_paid": true, "order_id": req.OrderID, "status": status, "message": "این سفارش قبلاً پرداخت شده است."}, nil
+			return map[string]any{"created": false, "already_paid": true, "order_id": orderID, "status": status, "message": "این سفارش قبلاً پرداخت شده است."}, nil
 		}
 		if status == "cancelled" {
-			return map[string]any{"created": false, "reason": "order_cancelled", "order_id": req.OrderID, "message": "این سفارش لغو شده است."}, nil
+			return map[string]any{"created": false, "reason": "order_cancelled", "order_id": orderID, "message": "این سفارش لغو شده است."}, nil
 		}
 		if expiresAt != nil && expiresAt.Before(s.now()) {
 			return map[string]any{
-				"created": false, "reason": "order_expired", "order_id": req.OrderID,
+				"created": false, "reason": "order_expired", "order_id": orderID,
 				"message": "مهلت پرداخت این سفارش به پایان رسیده است؛ لطفاً سفارش را دوباره ثبت کنید.",
 			}, nil
 		}
 		var existingID, existingURL string
 		var existingAmount int64
 		var existingTest bool
-		err = tx.QueryRow(ctx, `SELECT id,payment_url,amount_toman,test_mode FROM payments WHERE order_id=$1 AND business_id=$2 AND status='pending' LIMIT 1`, req.OrderID, c.Bid).Scan(&existingID, &existingURL, &existingAmount, &existingTest)
+		err = tx.QueryRow(ctx, `SELECT id,payment_url,amount_toman,test_mode FROM payments WHERE order_id=$1 AND business_id=$2 AND status='pending' LIMIT 1`, orderID, c.Bid).Scan(&existingID, &existingURL, &existingAmount, &existingTest)
 		if err == nil {
 			return map[string]any{
-				"created": false, "existing": true, "payment_id": existingID, "order_id": req.OrderID,
+				"created": false, "existing": true, "payment_id": existingID, "order_id": orderID,
 				"amount_toman": existingAmount, "amount_label": jalali.FormatToman(existingAmount),
 				"payment_url": existingURL, "provider": s.pay.Name(), "test_mode": existingTest, "status": "pending",
 				"message": "لینک پرداخت قبلاً برای این سفارش ساخته شده است.",
@@ -307,15 +323,15 @@ func (s *Server) toolCreatePaymentLink(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO payments(id,business_id,order_id,provider,amount_toman,status,authority,payment_token,payment_url,test_mode)
 			VALUES($1,$2,$3,$4,$5,'pending',$6,$7,$8,$9)`,
-			paymentID, c.Bid, req.OrderID, s.pay.Name(), total, res.Authority, token, url, testMode); err != nil {
+			paymentID, c.Bid, orderID, s.pay.Name(), total, res.Authority, token, url, testMode); err != nil {
 			return nil, err
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return nil, err
 		}
-		s.logEvent(ctx, c.Bid, c.Cid, c.Rid, "payment_link_created", "", map[string]any{"payment_id": paymentID, "order_id": req.OrderID, "amount_toman": total, "provider": s.pay.Name()})
+		s.logEvent(ctx, c.Bid, c.Cid, c.Rid, "payment_link_created", "", map[string]any{"payment_id": paymentID, "order_id": orderID, "amount_toman": total, "provider": s.pay.Name()})
 		return map[string]any{
-			"created": true, "payment_id": paymentID, "order_id": req.OrderID,
+			"created": true, "payment_id": paymentID, "order_id": orderID,
 			"amount_toman": total, "amount_label": jalali.FormatToman(total),
 			"payment_url": url, "provider": s.pay.Name(), "test_mode": testMode, "status": "pending",
 			"message": "لینک پرداخت آماده است.",

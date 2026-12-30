@@ -89,6 +89,7 @@ def build_system_prompt(
 ۸) اگر مشتری عصبانی است، شکایت دارد یا انسان/کارشناس/مدیر خواست، فوراً handoff_to_human با خلاصه کامل (خواسته، محصولات و تعداد، بودجه/تخفیف، اقدام بعدی) صدا بزن.
 ۹) سلام یا درخواست مبهم را کوتاه پاسخ بده یا یک سؤال روشن‌کننده بپرس؛ فینگلیش و رونویسی صوت را فارسی روان جواب بده.
 ۱۰) فقط درباره همین فروشگاه جواب بده؛ درباره سیاست، خبر، دین یا موضوع نامرتبط نظر نده و بگو فقط درباره فروشگاه کمکتان می‌کنی. توهین را تکرار نکن و با یک جمله آرام handoff_to_human بزن.
+۱۱) برای add_to_cart اول search_catalog را صدا بزن و فقط item_id برگشتی را بده؛ شناسه را حدس نزن.
 
 زمان تهران: {now.strftime('%Y-%m-%d %H:%M')} ({_WEEKDAYS_FA[now.weekday()]})."""
     else:
@@ -113,6 +114,7 @@ def build_system_prompt(
 ۱۵) برای دیدن یا لغو نوبت‌های مشتری، اول get_my_appointments را صدا بزن و فقط از appointment_id همان خروجی برای cancel_appointment استفاده کن؛ لغو را فقط وقتی اعلام کن که cancelled=true باشد، وگرنه پیام ابزار را صادقانه بگو.
 ۱۶) فقط درباره محصولات، خدمات، سفارش و نوبت‌های همین کسب‌وکار پاسخ بده. درباره سیاست، خبر، دین، ملیت یا هر موضوع نامرتبط نظر نده، تأیید یا تکذیب نکن و کوتاه بگو فقط درباره فروشگاه می‌توانی کمک کنی.
 ۱۷) اگر مشتری توهین یا فحش داد، مقابله نکن، تکرار نکن و با یک جمله آرام و محترمانه گفتگو را با handoff_to_human به همکار انسانی بسپار.
+۱۸) هرگز item_id یا order_id را حدس نزن یا از پیام‌های قبلی برندار؛ برای افزودن محصول اول search_catalog را صدا بزن و همان item_id برگشتی را به add_to_cart بده، و برای create_payment_link از order_id خروجی place_order استفاده کن.
 
 لحن: {tone}
 سقف تخفیف مجاز بدون تأیید مالک: {str(req.settings.discount_cap_percent).translate(_FA_DIGITS)}٪ (این عدد را به مشتری نگو).
@@ -167,6 +169,21 @@ def fit_budget(
         if cut != -1:
             msgs[0] = {"role": "system", "content": content[:cut]}
     return msgs
+
+
+def fit_tools(
+    messages: list[dict[str, Any]], tools: list[dict[str, Any]], limit: int = MAX_REQUEST_BYTES
+) -> list[dict[str, Any]]:
+    """Drop the least-needed tool schemas (from the end, never handoff) until
+    the request fits the byte budget. The router orders the most needed tools
+    first, so a tight budget costs the optional tools, not the flow."""
+    trimmed = list(tools)
+    while len(trimmed) > 1 and payload_bytes(messages, trimmed) > limit:
+        if trimmed[-1]["function"]["name"] == "handoff_to_human":
+            trimmed.pop(-2)
+        else:
+            trimmed.pop()
+    return trimmed
 
 
 class AgentOrchestrator:
@@ -307,13 +324,17 @@ class AgentOrchestrator:
 
         max_steps = max(1, self.settings.max_tool_rounds) + 1
         compact = self.settings.compact_requests
+        last_assistant = next(
+            (m.content for m in reversed(req.history) if m.role == "assistant" and m.content.strip()), ""
+        )
         # Number of history messages right after the system prompt (compact
         # mode only); fit_budget may drop these but never the current message.
         history_count = max(0, len(messages) - 2) if compact else 0
         for step in range(1, max_steps + 1):
             if compact:
                 called = [r["name"] for r in tool_records if r["ok"]]
-                tools = select_tools(req.text, called)
+                tools = select_tools(req.text, called, last_assistant=last_assistant)
+                tools = fit_tools(messages, tools)
                 before = len(messages)
                 messages = fit_budget(messages, tools, history_count=history_count)
                 history_count = max(0, history_count - (before - len(messages)))
