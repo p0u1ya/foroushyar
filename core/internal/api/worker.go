@@ -434,6 +434,9 @@ func (s *Server) handleDeadJob(ctx context.Context, job queue.Job, jobErr error)
 		_ = s.deliverStoredMessage(c, businessID, msgID)
 	}
 	s.logEvent(c, businessID, convID, runID, "auto_handoff", "", map[string]any{"error": truncateRunes(jobErr.Error(), 500)})
+	s.notifyOwner(c, businessID, "auto_handoff", "auto_handoff:"+runID, "پاسخ‌دهی خودکار ناموفق بود",
+		fmt.Sprintf("مشتری: %s\nگفتگو برای بررسی انسانی ارجاع شد.\nخطا: %s", s.convContactName(c, businessID, convID), truncateRunes(jobErr.Error(), 300)),
+		s.panelConvURL(convID))
 	s.log.Info("agent job exhausted; conversation escalated", "conversation_id", convID, "job_id", job.ID)
 }
 

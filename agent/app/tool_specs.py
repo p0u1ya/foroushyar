@@ -96,6 +96,17 @@ TOOL_SPECS: list[dict[str, Any]] = [
         ["service_id", "start_iso"],
     ),
     _fn(
+        "get_my_appointments",
+        "List this customer's upcoming booked appointments in the current conversation (appointment_id, service name, Jalali date/time, price). Call this before answering questions about the customer's bookings, and before cancel_appointment to get the appointment_id.",
+        {},
+    ),
+    _fn(
+        "cancel_appointment",
+        "Cancel one of this customer's upcoming booked appointments using the appointment_id returned by get_my_appointments. Only say the appointment is cancelled when this tool returns cancelled=true; otherwise relay its message.",
+        {"appointment_id": {"type": "string", "description": "appointment_id from get_my_appointments."}},
+        ["appointment_id"],
+    ),
+    _fn(
         "request_discount",
         "Request a discount percentage. Within the owner-set cap it is approved immediately. Above the cap it becomes pending_approval: then you MUST NOT mention any percentage or the word discount, and MUST reply only with customer_safe_message until the owner approves in the panel.",
         {
@@ -140,6 +151,8 @@ TOOL_ROUTES: dict[str, tuple[str, str]] = {
     "create_payment_link": ("POST", "/payments/link"),
     "check_availability": ("POST", "/availability/check"),
     "book_appointment": ("POST", "/appointments"),
+    "get_my_appointments": ("POST", "/appointments/list"),
+    "cancel_appointment": ("POST", "/appointments/cancel"),
     "request_discount": ("POST", "/discounts/request"),
     "set_delivery_info": ("POST", "/delivery-info"),
     "handoff_to_human": ("POST", "/handoff"),
@@ -156,6 +169,8 @@ ALLOWED_ARGS: dict[str, set[str]] = {
     "create_payment_link": {"order_id"},
     "check_availability": {"service_id", "date"},
     "book_appointment": {"service_id", "start_iso"},
+    "get_my_appointments": set(),
+    "cancel_appointment": {"appointment_id"},
     "request_discount": {"percent", "reason"},
     "set_delivery_info": {"recipient_name", "phone", "city", "address"},
     "handoff_to_human": {"reason", "summary"},
@@ -168,6 +183,7 @@ REQUIRED_ARGS: dict[str, set[str]] = {
     "remove_from_cart": {"item_id"},
     "check_availability": {"service_id"},
     "book_appointment": {"service_id", "start_iso"},
+    "cancel_appointment": {"appointment_id"},
     "request_discount": {"percent", "reason"},
     "set_delivery_info": {"recipient_name", "phone", "address"},
     "handoff_to_human": {"reason", "summary"},

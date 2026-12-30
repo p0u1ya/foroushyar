@@ -185,6 +185,55 @@ const orders = [
   },
 ];
 
+
+function tehranISODate(offsetDays = 0) {
+  const d = new Date(Date.now() + offsetDays * 86400000);
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tehran", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+}
+function addDaysISO(iso, n) {
+  const d = new Date(`${iso}T12:00:00+03:30`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tehran", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+}
+function tehranWeekStart() {
+  const today = tehranISODate(0);
+  const wd = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Tehran", weekday: "short" }).format(new Date(`${today}T12:00:00+03:30`));
+  const idx = { Sat: 0, Sun: 1, Mon: 2, Tue: 3, Wed: 4, Thu: 5, Fri: 6 }[wd] ?? 0;
+  return addDaysISO(today, -idx);
+}
+function jalaliDateTime(isoDate, time) {
+  const d = new Date(`${isoDate}T12:00:00+03:30`);
+  const wd = new Intl.DateTimeFormat("fa-IR", { timeZone: "Asia/Tehran", weekday: "long" }).format(d);
+  const dm = new Intl.DateTimeFormat("fa-IR-u-ca-persian", { timeZone: "Asia/Tehran", day: "numeric", month: "long" }).format(d);
+  const yr = new Intl.DateTimeFormat("fa-IR-u-ca-persian", { timeZone: "Asia/Tehran", year: "numeric" }).format(d);
+  return `${wd} ${dm} ${yr} ساعت ${time}`;
+}
+function mkAppt(id, status, dateISO, time, minutes, service, contactName, conversationId, price, extra = {}) {
+  const startsAt = new Date(`${dateISO}T${time}:00+03:30`);
+  const endsAt = new Date(startsAt.getTime() + minutes * 60000);
+  return {
+    id, status, service_id: "s1", service_name: service, conversation_id: conversationId, contact_name: contactName,
+    starts_at: startsAt.toISOString(), ends_at: endsAt.toISOString(), date_iso: dateISO,
+    jalali_label: jalaliDateTime(dateISO, time), time_label: moneyDigits(time), price_toman: price, price_label: money(price),
+    reminder_sent_at: null, cancelled_at: null, completed_at: null, cancelled_by: "", created_at: ago(600),
+    ...extra,
+  };
+}
+function moneyDigits(hhmm) {
+  const fa = "۰۱۲۳۴۵۶۷۸۹";
+  return hhmm.replace(/[0-9]/g, (d) => fa[Number(d)]);
+}
+
+const weekStart = tehranWeekStart();
+const todayISO = tehranISODate(0);
+const appointments = [
+  mkAppt("ap-1", "booked", addDaysISO(weekStart, 1), "10:00", 45, "پاکسازی صورت", "مینا صادقی", "c4", 450000, { reminder_sent_at: ago(60) }),
+  mkAppt("ap-2", "completed", weekStart, "09:30", 30, "لیفت و رنگ ابرو", "نگار احمدی", "c3", 350000, { completed_at: ago(200) }),
+  mkAppt("ap-3", "cancelled", addDaysISO(weekStart, 2), "12:00", 45, "پاکسازی صورت", "علی کریمی", "c2", 450000, { cancelled_at: ago(90), cancelled_by: "customer" }),
+  mkAppt("ap-4", "booked", todayISO, "16:00", 90, "کاشت ناخن", "زهرا موسوی", "c5", 900000),
+  mkAppt("ap-5", "booked", addDaysISO(weekStart, 3), "11:30", 30, "مشاوره پوست", "سارا محمدی", "c1", 150000),
+];
+
 const events = [
   { id: 14, conversation_id: "c1", contact_name: "سارا محمدی", run_id: "r1", type: "agent_reply", tool_name: "", payload: { handoff: false, reply: "این مورد نیاز به تأیید مدیر فروشگاه دارد. نتیجه را به شما اطلاع می‌دهم." }, created_at: ago(4) },
   { id: 13, conversation_id: "c1", contact_name: "سارا محمدی", run_id: "r1", type: "decision", tool_name: "", payload: { step: 1, action: "tool_call", detail: "request_discount", data: { arguments: { percent: 15, reason: "اگر ۱۵ درصد تخفیف بدید همین الان سفارش میدم" }, ok: true } }, created_at: ago(4) },
@@ -199,6 +248,8 @@ const events = [
 
 const settings = {
   tone: "friendly", discount_cap_percent: 10,
+  reminder_hours_before: 24, reminder_text: "",
+  owner_webhook_url: "", owner_telegram_chat_id: "123456789", owner_telegram_linked: true,
   working_hours: { sat: { open: "10:00", close: "20:00" }, sun: { open: "10:00", close: "20:00" }, mon: { open: "10:00", close: "20:00" }, tue: { open: "10:00", close: "20:00" }, wed: { open: "10:00", close: "20:00" }, thu: { open: "10:00", close: "18:00" }, fri: null },
   delivery_policy: "ارسال با پیک در تهران ۱ تا ۲ روز کاری و شهرستان ۳ تا ۵ روز کاری. سفارش‌های بالای ۵۰۰ هزار تومان در تهران ارسال رایگان دارند.",
   canned_replies: [
@@ -370,6 +421,52 @@ async function handleApi(req, res, url) {
   }
   const readMatch = path.match(/^\/api\/conversations\/([^/]+)\/read$/);
   if (readMatch) return send(res, 200, { ok: true });
+
+  if (path === "/api/appointments" && method === "GET") {
+    const from = url.searchParams.get("from") || "";
+    const to = url.searchParams.get("to") || "";
+    const status = url.searchParams.get("status") || "";
+    const list = appointments
+      .filter((a) => (!status || a.status === status) && (!from || a.date_iso >= from) && (!to || a.date_iso <= to))
+      .sort((a, b) => (a.starts_at < b.starts_at ? -1 : 1));
+    return send(res, 200, { appointments: list, count: list.length });
+  }
+  const apptMatch = path.match(/^\/api\/appointments\/([^/]+)\/(cancel|complete)$/);
+  if (apptMatch && method === "POST") {
+    const ap = appointments.find((x) => x.id === apptMatch[1]);
+    if (!ap) return send(res, 404, { error: { code: "not_found", message: "نوبت یافت نشد" } });
+    if (ap.status !== "booked") return send(res, 409, { error: { code: "invalid_state", message: "این نوبت قابل تغییر نیست" } });
+    if (apptMatch[2] === "cancel") {
+      ap.status = "cancelled";
+      ap.cancelled_at = new Date().toISOString();
+      ap.cancelled_by = "owner";
+    } else {
+      ap.status = "completed";
+      ap.completed_at = new Date().toISOString();
+    }
+    return send(res, 200, { ok: true, appointment: ap });
+  }
+  if (path === "/api/settings/telegram-link" && method === "POST") {
+    const tg = channels.find((c) => c.type === "telegram" && c.status === "active");
+    if (!tg) return send(res, 409, { error: { code: "no_telegram_channel", message: "ابتدا ربات تلگرام را متصل کنید." } });
+    return send(res, 200, {
+      code: "fy12ab34cd", bot_username: tg.bot_username,
+      deep_link: `https://t.me/${tg.bot_username}?start=fy12ab34cd`,
+      expires_note: "کد را در ربات تلگرام فروشگاه ارسال کنید.",
+    });
+  }
+  if (path === "/api/settings/telegram-link" && method === "DELETE") {
+    settings.owner_telegram_chat_id = "";
+    settings.owner_telegram_linked = false;
+    return send(res, 200, { ok: true, telegram_linked: false });
+  }
+  if (path === "/api/settings/notifications/test" && method === "POST") {
+    const sent = [];
+    if (settings.owner_telegram_linked) sent.push("telegram");
+    if (settings.owner_webhook_url) sent.push("webhook");
+    if (sent.length === 0) return send(res, 400, { error: { code: "no_notification_sink", message: "هیچ مقصد اعلانی تنظیم نشده است." } });
+    return send(res, 200, { ok: true, sent, failed: {} });
+  }
 
   if (path === "/api/orders" && method === "GET") {
     const status = url.searchParams.get("status") || "";

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, errorMessage } from "../api";
+import { ApiError, api, errorMessage } from "../api";
 import { useAuth } from "../auth";
 import { widgetSnippet } from "../embed";
 import { formatDateTime, toPersianDigits } from "../format";
 import { useDocumentTitle } from "../hooks";
 import { useI18n } from "../I18nProvider";
 import { WEEKDAYS } from "../stages";
-import type { AgentSettings, Channel, CannedReply, SettingsResponse, TeamMember, Tone, WorkingDay, WorkingHours } from "../types";
+import type { AgentSettings, Channel, CannedReply, SettingsResponse, TeamMember, TelegramLinkResponse as TelegramLinkInfo, Tone, WorkingDay, WorkingHours } from "../types";
 import { Badge, CopyButton, ErrorBox, Field, Spinner, useToast } from "../ui";
 
 const TONES: { value: Tone; key: string }[] = [
@@ -244,6 +244,25 @@ export default function Settings() {
                 </Field>
               </div>
             </div>
+
+            <div className="field">
+              <span className="field-label">{t("reminder_hours_before")}</span>
+              <span className="field-hint">{t("reminder_hours_hint")}</span>
+              <div className="form-row">
+                <input
+                  className="input"
+                  type="number"
+                  min={0}
+                  max={168}
+                  aria-label={t("reminder_hours_before")}
+                  value={form.reminder_hours_before}
+                  onChange={(e) => patch({ reminder_hours_before: Number(e.target.value) || 0 })}
+                />
+                <Field label={t("reminder_text")} hint={t("reminder_text_hint")}>
+                  <textarea className="input" rows={2} maxLength={500} value={form.reminder_text} onChange={(e) => patch({ reminder_text: e.target.value })} />
+                </Field>
+              </div>
+            </div>
           </fieldset>
 
           {readOnly ? null : (
@@ -255,6 +274,8 @@ export default function Settings() {
       </form>
 
       <ChannelsSection meta={meta} isOwner={isOwner} publicBase={publicBase} onChanged={reloadMeta} />
+
+      <NotificationsSection meta={meta} isOwner={isOwner} onChanged={reloadMeta} />
 
       <TeamSection members={team} isOwner={isOwner} onChanged={loadAll} />
     </div>
@@ -487,6 +508,156 @@ function TeamSection({ members, isOwner, onChanged }: { members: TeamMember[]; i
       ) : (
         <p className="muted small">{t("team_owner_only")}</p>
       )}
+    </section>
+  );
+}
+
+// --- Owner notifications ----------------------------------------------------
+
+function NotificationsSection({ meta, isOwner, onChanged }: { meta: SettingsResponse; isOwner: boolean; onChanged: () => Promise<void> }) {
+  const { t } = useI18n();
+  const toast = useToast();
+  const [webhook, setWebhook] = useState(meta.settings.owner_webhook_url || "");
+  const [link, setLink] = useState<TelegramLinkInfo | null>(null);
+  const [busy, setBusy] = useState("");
+  const linked = Boolean(meta.settings.owner_telegram_linked);
+  const hasTelegram = meta.channels.some((c) => c.type === "telegram" && c.status === "active");
+
+  useEffect(() => {
+    setWebhook(meta.settings.owner_webhook_url || "");
+  }, [meta.settings.owner_webhook_url]);
+
+  async function getLink() {
+    setBusy("link");
+    try {
+      const res = await api.createTelegramLink();
+      setLink(res);
+    } catch (err) {
+      toast.push(err instanceof ApiError && err.code === "no_telegram_channel" ? t("notif_no_channel") : errorMessage(err, t("unknownError")), "error");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function unlink() {
+    setBusy("unlink");
+    try {
+      await api.unlinkTelegram();
+      setLink(null);
+      toast.push(t("notif_unlinked_toast"), "ok");
+      await onChanged();
+    } catch (err) {
+      toast.push(errorMessage(err, t("unknownError")), "error");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function saveWebhook() {
+    setBusy("webhook");
+    try {
+      await api.updateSettings({ ...meta.settings, owner_webhook_url: webhook.trim() });
+      toast.push(t("notif_webhook_saved"), "ok");
+      await onChanged();
+    } catch (err) {
+      toast.push(errorMessage(err, t("unknownError")), "error");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function sendTest() {
+    setBusy("test");
+    try {
+      const res = await api.testNotification();
+      toast.push(t("notif_test_ok", { sinks: res.sent.join(" + ") }), "ok");
+    } catch (err) {
+      toast.push(err instanceof ApiError && err.code === "no_notification_sink" ? t("notif_no_sink") : t("notif_test_failed"), "error");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <div>
+          <h2>{t("notif_title")}</h2>
+          <p className="muted">{t("notif_subtitle")}</p>
+        </div>
+      </div>
+
+      <div className="field">
+        <span className="field-label">{t("notif_telegram")}</span>
+        {linked ? (
+          <>
+            <div className="notif-status">
+              <Badge tone="green">{t("notif_telegram_linked")}</Badge>
+            </div>
+            {isOwner ? (
+              <button type="button" className="btn btn-danger-ghost btn-sm" disabled={busy === "unlink"} onClick={() => void unlink()}>
+                {t("notif_unlink")}
+              </button>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <div className="notif-status">
+              <Badge tone="gray">{t("notif_telegram_not_linked")}</Badge>
+            </div>
+            {!hasTelegram ? (
+              <span className="field-hint">{t("notif_no_channel")}</span>
+            ) : isOwner ? (
+              <>
+                <button type="button" className="btn btn-ghost btn-sm" disabled={busy === "link"} onClick={() => void getLink()}>
+                  {t("notif_get_code")}
+                </button>
+                {link ? (
+                  <div className="notif-link">
+                    <div className="notif-code">
+                      <code dir="ltr">{link.code}</code>
+                      <CopyButton text={link.code} label={t("copy")} copiedLabel={t("copied")} />
+                    </div>
+                    <span className="field-hint">{t("notif_code_hint", { code: link.code })}</span>
+                    <a className="btn btn-ghost btn-sm" href={link.deep_link} target="_blank" rel="noreferrer">
+                      {t("notif_open_bot")} ↗
+                    </a>
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+          </>
+        )}
+      </div>
+
+      <div className="field">
+        <span className="field-label">{t("notif_webhook")}</span>
+        <span className="field-hint">{t("notif_webhook_hint")}</span>
+        <div className="notif-webhook">
+          <input
+            className="input"
+            dir="ltr"
+            placeholder="https://example.com/hooks/foroushyar"
+            value={webhook}
+            maxLength={500}
+            disabled={!isOwner}
+            onChange={(e) => setWebhook(e.target.value)}
+          />
+          {isOwner ? (
+            <button type="button" className="btn btn-primary btn-sm" disabled={busy === "webhook"} onClick={() => void saveWebhook()}>
+              {t("notif_save_webhook")}
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {isOwner ? (
+        <div className="form-actions">
+          <button type="button" className="btn btn-ghost" disabled={busy === "test"} onClick={() => void sendTest()}>
+            {t("notif_test")}
+          </button>
+        </div>
+      ) : null}
     </section>
   );
 }

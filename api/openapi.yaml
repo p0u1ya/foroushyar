@@ -34,6 +34,7 @@ tags:
   - name: inbox
   - name: discounts
   - name: orders
+  - name: appointments
   - name: agent-logs
   - name: reports
   - name: public
@@ -599,6 +600,146 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
 
+  # ------------------------------------------------------------ appointments
+  /api/appointments:
+    get:
+      tags: [appointments]
+      summary: List appointments (calendar / day view)
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date }, description: "Inclusive start day (YYYY-MM-DD, Tehran)" }
+        - { name: to, in: query, schema: { type: string, format: date }, description: "Inclusive end day (YYYY-MM-DD, Tehran)" }
+        - { name: status, in: query, schema: { type: string, enum: [booked, completed, cancelled] } }
+        - { name: conversation_id, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 200 } }
+      responses:
+        "200":
+          description: Appointments ordered by start time
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [appointments]
+                properties:
+                  appointments:
+                    type: array
+                    items: { $ref: "#/components/schemas/Appointment" }
+                  count: { type: integer }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /api/appointments/{id}/cancel:
+    post:
+      tags: [appointments]
+      summary: Cancel a booked appointment (owner or operator)
+      description: |
+        Frees the slot, marks the appointment cancelled by the business and tells the
+        customer in the conversation. Already-cancelled appointments answer 409
+        already_cancelled; completed ones answer 409 invalid_state.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Cancelled appointment
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  appointment: { $ref: "#/components/schemas/Appointment" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "already_cancelled or invalid_state"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/appointments/{id}/complete:
+    post:
+      tags: [appointments]
+      summary: Mark a booked appointment as completed (owner or operator)
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Completed appointment
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  appointment: { $ref: "#/components/schemas/Appointment" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "invalid_state — only booked appointments can be completed"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/settings/telegram-link:
+    post:
+      tags: [settings]
+      summary: Issue a one-time code to link the owner's Telegram chat (owner only)
+      description: |
+        The owner sends "/start <code>" to the business bot; the webhook stores the
+        chat id on the business and confirms in Telegram. Requires an active Telegram
+        channel (409 no_telegram_channel otherwise).
+      responses:
+        "200":
+          description: Link code and deep link
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string, example: fy12ab34cd }
+                  bot_username: { type: string }
+                  deep_link: { type: string, example: "https://t.me/demo_bot?start=fy12ab34cd" }
+                  expires_note: { type: string }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: "no_telegram_channel"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    delete:
+      tags: [settings]
+      summary: Unlink the owner's Telegram chat (owner only)
+      responses:
+        "200":
+          description: Unlinked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  telegram_linked: { type: boolean, enum: [false] }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/settings/notifications/test:
+    post:
+      tags: [settings]
+      summary: Send a test owner notification through the configured sinks (owner only)
+      responses:
+        "200":
+          description: Which sinks accepted the notification
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  sent:
+                    type: array
+                    items: { type: string, enum: [telegram, webhook] }
+                  failed:
+                    type: object
+                    additionalProperties: { type: string }
+        "400":
+          description: "no_notification_sink"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+
   # -------------------------------------------------------------- agent logs
   /api/agent-runs:
     get:
@@ -1095,6 +1236,79 @@ paths:
                           city: { type: string }
                           address: { type: string }
         "401": { $ref: "#/components/responses/ToolError" }
+  /internal/tools/appointments/list:
+    post:
+      tags: [tools]
+      summary: List the conversation contact's upcoming booked appointments
+      description: Read-only. Used by get_my_appointments; also returns the appointment_id needed by appointments/cancel.
+      security:
+        - toolBearer: []
+      responses:
+        "200":
+          description: Upcoming booked appointments (max 10)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      appointments:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            appointment_id: { type: string }
+                            service_id: { type: string }
+                            service_name: { type: string }
+                            start_iso: { type: string, format: date-time }
+                            jalali_label: { type: string }
+                            time_label: { type: string }
+                            price_toman: { type: integer }
+                            price_label: { type: string }
+                      count: { type: integer }
+        "401": { $ref: "#/components/responses/ToolError" }
+  /internal/tools/appointments/cancel:
+    post:
+      tags: [tools]
+      summary: Cancel one of the conversation's own upcoming appointments
+      description: |
+        Only appointments of this conversation's contact can be cancelled. Business-rule
+        outcomes come back as ok=true with cancelled=false and a reason
+        (not_found, not_booked, in_past) plus a customer-safe message.
+      security:
+        - toolBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [appointment_id]
+              properties:
+                appointment_id: { type: string }
+      responses:
+        "200":
+          description: Cancelled, or cancelled=false with a reason
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      cancelled: { type: boolean }
+                      reason: { type: string, enum: [not_found, not_booked, in_past] }
+                      appointment_id: { type: string }
+                      service_name: { type: string }
+                      jalali_label: { type: string }
+                      message: { type: string }
+        "401": { $ref: "#/components/responses/ToolError" }
+
   /internal/tools/handoff:
     post:
       tags: [tools]
@@ -1507,11 +1721,16 @@ components:
         follow_up_max_attempts: { type: integer, minimum: 0, maximum: 10 }
         follow_up_max_per_24h: { type: integer, minimum: 0, maximum: 20 }
         language: { type: string, enum: [fa, en] }
+        reminder_hours_before: { type: integer, minimum: 0, maximum: 168, description: "0 turns appointment reminders off; default 24" }
+        reminder_text: { type: string, maxLength: 500, description: "Optional reminder template with {name}, {service}, {time}" }
+        owner_webhook_url: { type: string, maxLength: 500, description: "Optional http(s) URL that receives owner notifications as JSON" }
     AgentSettings:
       allOf:
         - $ref: "#/components/schemas/AgentSettingsInput"
         - type: object
           properties:
+            owner_telegram_chat_id: { type: string, readOnly: true }
+            owner_telegram_linked: { type: boolean, readOnly: true, description: "True when the owner's Telegram chat is linked" }
             updated_at: { type: string, format: date-time }
     ChannelType:
       type: string
@@ -1740,6 +1959,29 @@ components:
         cancelled_at: { type: string, format: date-time, nullable: true }
         fulfilled_at: { type: string, format: date-time, nullable: true }
 
+    Appointment:
+      type: object
+      properties:
+        id: { type: string }
+        status: { type: string, enum: [booked, completed, cancelled] }
+        service_id: { type: string }
+        service_name: { type: string }
+        conversation_id: { type: string }
+        contact_name: { type: string }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        date_iso: { type: string, format: date, description: "Calendar day in Tehran" }
+        jalali_label: { type: string, example: "چهارشنبه ۹ دی ۱۴۰۵ ساعت ۱۰:۰۰" }
+        time_label: { type: string, example: "۱۰:۰۰" }
+        price_toman: { type: integer }
+        price_label: { type: string }
+        reminder_sent_at: { type: string, format: date-time, nullable: true }
+        cancelled_at: { type: string, format: date-time, nullable: true }
+        completed_at: { type: string, format: date-time, nullable: true }
+        cancelled_by: { type: string, enum: ["", owner, customer] }
+        created_at: { type: string, format: date-time }
+
+    # ---- reports
     # ---- reports
     ChannelSales:
       type: object

@@ -316,18 +316,57 @@ class FakeCore:
         start = str(args.get("start_iso") or "")
         if service is None or not start:
             return self._err("bad_request", "خدمت یا زمان نامعتبر است")
-        if any(a["start_iso"] == start for a in self.appointments):
+        if any(a["start_iso"] == start and a.get("status") == "booked" for a in self.appointments):
             return self._ok({"booked": False, "message": "این زمان قبلاً رزرو شده است."})
-        self.appointments.append({"service_id": service["id"], "start_iso": start})
+        appt_id = f"apt_{len(self.appointments) + 1}"
+        appt = {
+            "appointment_id": appt_id,
+            "service_id": service["id"],
+            "service_name": service["name"],
+            "start_iso": start,
+            "jalali_label": "چهارشنبه ۹ دی ۱۴۰۵ ساعت ۱۰:۰۰",
+            "time_label": "10:00",
+            "price_toman": service["price_toman"],
+            "price_label": service["price_label"],
+            "status": "booked",
+        }
+        self.appointments.append(appt)
         return self._ok(
             {
                 "booked": True,
-                "appointment_id": f"apt_{len(self.appointments)}",
+                "appointment_id": appt_id,
                 "service_name": service["name"],
                 "start_iso": start,
-                "jalali_label": "چهارشنبه ۹ دی ۱۴۰۵ ساعت ۱۰:۰۰",
+                "jalali_label": appt["jalali_label"],
+                "time_label": appt["time_label"],
                 "price_toman": service["price_toman"],
                 "price_label": service["price_label"],
+                "message": "نوبت شما با موفقیت ثبت شد.",
+            }
+        )
+
+    def _tool_get_my_appointments(self, _args: dict[str, Any]) -> dict[str, Any]:
+        booked = [
+            {k: a[k] for k in ("appointment_id", "service_id", "service_name", "start_iso", "jalali_label", "time_label", "price_toman", "price_label")}
+            for a in self.appointments
+            if a.get("status") == "booked"
+        ]
+        return self._ok({"appointments": booked, "count": len(booked)})
+
+    def _tool_cancel_appointment(self, args: dict[str, Any]) -> dict[str, Any]:
+        appt = next((a for a in self.appointments if a["appointment_id"] == str(args.get("appointment_id") or "")), None)
+        if appt is None:
+            return self._ok({"cancelled": False, "reason": "not_found", "message": "نوبتی با این شناسه برای شما پیدا نشد."})
+        if appt.get("status") != "booked":
+            return self._ok({"cancelled": False, "reason": "not_booked", "message": "این نوبت قبلاً لغو شده است."})
+        appt["status"] = "cancelled"
+        return self._ok(
+            {
+                "cancelled": True,
+                "appointment_id": appt["appointment_id"],
+                "service_name": appt["service_name"],
+                "jalali_label": appt["jalali_label"],
+                "message": "نوبت شما لغو شد.",
             }
         )
 

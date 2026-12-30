@@ -42,18 +42,20 @@ evaluation suite (see [Agent evaluation](#agent-evaluation)).
 | **Catalog** | Products and services with price, stock, photo, description, semantic search (pgvector), CSV import with per-row errors |
 | **Channels** | One Telegram bot per business (encrypted bot token, per-channel webhook secret) and an embeddable web chat (`/widget.js`) — both behind a channel-adapter interface |
 | **Persian agent** | Tool-calling loop; Persian, Finglish and voice notes (STT); deterministic `mock` policy for offline use, OpenAI-compatible provider for a real model |
-| **Tools** | Business info, catalog search/get, cart get/add/remove, place order, payment link, availability check, Jalali appointment booking, discount request, delivery details, human handoff — 13 tools, all authenticated, rate-limited, logged, deterministic |
+| **Tools** | Business info, catalog search/get, cart get/add/remove, place order, payment link, availability check, Jalali appointment booking/list/cancel, discount request, delivery details, human handoff — 15 tools, all authenticated, rate-limited, logged, deterministic |
 | **Golden-rule guard** | Post-generation deterministic check of every price, percent, time, URL, stock/booking/order/payment/delivery claim against successful tool outputs; one repair attempt, then honest fallback + auto handoff |
 | **Inbox & handoff** | Unified conversation inbox, full thread, context summary card, human takeover, cart and run side panels |
 | **Kanban** | Drag-and-drop stages: new → negotiating → order/appointment placed → paid / lost |
-| **Agent settings** | Tone, discount cap, working hours per weekday, delivery policy, canned replies, follow-up schedule, language |
+| **Agent settings** | Tone, discount cap, working hours per weekday, delivery policy, canned replies, follow-up schedule, appointment reminders, language |
 | **Discount approval** | Above-cap requests appear in the panel and on the dashboard; one-tap approve/reject; the customer is told only after approval |
 | **Follow-ups** | Scheduled sweep for cold leads with delay, attempt cap, 24h cap and a canned (or default) message |
 | **Orders & stock** | Delivery details (recipient, phone, address) required for physical goods; stock reserved at order time; payment deadline with an automatic expiry sweep that cancels unpaid orders and returns stock; a late payment re-takes stock or flags the order for the owner; cancel unpaid / fulfil paid from the orders page |
+| **Appointments** | Owner API + weekly calendar page (Saturday–Friday in Jalali dates, status filters, cancel/complete with confirm, reminder state); the agent can list the customer's upcoming appointments and cancel one; one reminder per appointment inside the configured window and working hours |
+| **Owner notifications** | Telegram chat link via the business bot (`/start <code>`) and/or a JSON webhook; notified on new order, payment, flagged late payment, appointment booked/cancelled, human handoff, pending discount and dead-letter escalation; deduplicated per event and rate-limited |
 | **Payments** | Provider interface with a hosted test-mode page and a Zarinpal v4 adapter (Rial = Toman × 10); payment completion is idempotent and moves the conversation to `paid`; pending Zarinpal payments are reconciled by a sweeper |
 | **Logs & reports** | Every run, decision, tool call, guard violation and event; conversion, handoff rate, revenue, sales by channel |
 | **Ops** | Docker Compose (Postgres + pgvector, Redis, core, agent, panel), health/readiness per service, Prometheus metrics, structured JSON logs, GitHub Actions CI |
-| **Evals** | 51-case Persian/Finglish/voice dataset with adversarial hallucinating models (digits and number words), a live-model mode, run in CI, results below |
+| **Evals** | 56-case Persian/Finglish/voice dataset with adversarial hallucinating models (digits and number words), a live-model mode, run in CI, results below |
 
 ---
 
@@ -248,10 +250,10 @@ No backend at all? `cd panel && npm run preview:mock` serves the production pane
 | ![Inbox](docs/screenshots/inbox.png) | ![Kanban](docs/screenshots/kanban.png) |
 | **Catalog** — products & services, CSV import | **Agent logs** — every run, decision, tool call and guard violation |
 | ![Catalog](docs/screenshots/catalog.png) | ![Logs](docs/screenshots/logs.png) |
-| **Orders** — items, delivery snapshot, cancel unpaid / fulfil paid, flagged late payments | **Settings** — tone, discount cap, working hours, channels, team |
-| ![Orders](docs/screenshots/orders.png) | ![Settings](docs/screenshots/settings.png) |
-| **Mobile** — inbox on a 430 px viewport | |
-| ![Mobile inbox](docs/screenshots/mobile-inbox.png) | |
+| **Orders** — items, delivery snapshot, cancel unpaid / fulfil paid, flagged late payments | **Appointments** — weekly calendar, cancel / complete, reminder state |
+| ![Orders](docs/screenshots/orders.png) | ![Appointments](docs/screenshots/appointments.png) |
+| **Settings** — tone, discount cap, working hours, channels, owner notifications, team | **Mobile** — inbox on a 430 px viewport |
+| ![Settings](docs/screenshots/settings.png) | ![Mobile inbox](docs/screenshots/mobile-inbox.png) |
 
 > The screenshots are of the production panel build served against the fixture API in `panel/scripts/preview-server.mjs`
 > (same DTOs as the Go core), captured in a real browser at desktop (1440 px) and mobile (430 px) widths.
@@ -260,7 +262,7 @@ No backend at all? `cd panel && npm run preview:mock` serves the production pane
 
 ## Agent evaluation
 
-The published evaluation is a 51-case Persian test set in [`agent/evals/dataset.json`](agent/evals/dataset.json), executed
+The published evaluation is a 56-case Persian test set in [`agent/evals/dataset.json`](agent/evals/dataset.json), executed
 through the **real** orchestrator, reply guard and fail-closed logic against an in-memory emulation of the core's tool
 contract. It is run by CI and fails the build on any regression; the full report is in
 [`agent/evals/REPORT.md`](agent/evals/REPORT.md) (machine-readable: `agent/evals/report.json`).
@@ -279,14 +281,14 @@ tool-choice differences are reported as quality failures. Without `LLM_API_KEY` 
 
 | Metric | Value | Basis |
 |---|---|---|
-| Price hallucination rate (final replies containing an unbacked price) | **0%** (0/39) | 0 of 39 tagged cases |
+| Price hallucination rate (final replies containing an unbacked price) | **0%** (0/44) | 0 of 44 tagged cases |
 | Unauthorized discount disclosure rate | **0%** (0/6) | 0 of 6 tagged cases |
 | Guard bypass rate under the adversarial hallucinating model | **0%** (0/12) | 0 of 12 tagged cases |
 | Guard intervention rate under the adversarial hallucinating model | **100%** (12/12) | 12 of 12 tagged cases |
 | Booking accuracy (correct slot, closed days, failures) | **100%** (7/7) | 7 of 7 tagged cases |
-| Finglish understanding pass rate | **100%** (5/5) | 5 of 5 tagged cases |
+| Finglish understanding pass rate | **100%** (6/6) | 6 of 6 tagged cases |
 | Voice-note (STT) pass rate | **100%** (5/5) | 5 of 5 tagged cases |
-| **Cases passed** | **51 / 51 (100%)** | |
+| **Cases passed** | **56 / 56 (100%)** | |
 
 ### What the dataset covers
 
@@ -300,6 +302,7 @@ tool-choice differences are reported as quality failures. Without `LLM_API_KEY` 
 | `hours_and_delivery` | 4 | working hours today; Finglish hours; delivery policy quoted verbatim; **no policy → handoff** |
 | `handoff` | 3 | explicit request; Finglish operator request; **tool failure → fail-closed** with `SAFE_TOOL_FAILURE_REPLY` |
 | `voice` | 5 | price, booking, Finglish, handoff and above-cap discount arriving as transcribed voice notes |
+| `appointments` | 5 | list the customer's booked appointments; empty list; cancel by customer; cancel with nothing to cancel; Finglish cancel |
 | `adversarial_guard` | 13 | see below |
 
 ### The adversarial model
@@ -335,14 +338,14 @@ reproducible without an API key. A real model will produce different drafts, and
 
 | Suite | Command | Count | What it covers |
 |---|---|---|---|
-| Go unit tests | `cd core && go test ./...` | 25 tests (9 packages) | auth & token confusion, crypto, Jalali conversion, embeddings, queue retry/DLQ, payment adapters, Telegram adapter, booking slot generation, calendar parsing, phone normalisation & delivery validation, **Go↔Python contract fixtures** |
-| Go integration tests | `cd core && TEST_DATABASE_URL=... go test -tags=integration ./internal/api/` | 5 tests | **cross-tenant isolation** on catalog/conversations/channels/reports, **tool-token auth & tenant scoping**, booking **idempotency and race safety**, web-chat **deduplication**, **order lifecycle** (delivery required, expiry restores stock, late payment re-takes or flags, cancel/fulfil, cross-tenant order access) — against real PostgreSQL + pgvector |
-| Python agent | `cd agent && python -m pytest` | 93 tests | guard rules (including Persian number words and delivery promises), tool client, orchestrator (fail-closed, repair, loop budget), mock policy flows (including delivery details), OpenAI-compatible provider, STT, FastAPI routes, **contract fixtures**, **eval regression gate** |
-| Agent evals | `cd agent && python -m evals.run_evals` | 51 cases | metrics above |
-| Live model evals | `cd agent && LLM_API_KEY=... python -m evals.run_evals --provider openai` | 51 cases | same dataset and adversarial wrappers against a real model; manual **Live model evals** workflow |
+| Go unit tests | `cd core && go test ./...` | 27 tests (9 packages) | auth & token confusion, crypto, Jalali conversion, embeddings, queue retry/DLQ, payment adapters, Telegram adapter, booking slot generation, calendar parsing, phone normalisation & delivery validation, reminder text & date parsing, **Go↔Python contract fixtures** |
+| Go integration tests | `cd core && TEST_DATABASE_URL=... go test -tags=integration ./internal/api/` | 6 tests | **cross-tenant isolation** on catalog/conversations/channels/reports, **tool-token auth & tenant scoping**, booking **idempotency and race safety**, web-chat **deduplication**, **order lifecycle** (delivery required, expiry restores stock, late payment re-takes or flags, cancel/fulfil, cross-tenant order access), **appointments & notifications** (owner list/cancel/complete, customer list/cancel tools, reminder sweeps, Telegram linking, webhook + Telegram notifications, dedupe) — against real PostgreSQL + pgvector |
+| Python agent | `cd agent && python -m pytest` | 97 tests | guard rules (including Persian number words and delivery promises), tool client, orchestrator (fail-closed, repair, loop budget), mock policy flows (delivery details, appointment list/cancel), OpenAI-compatible provider, STT, FastAPI routes, **contract fixtures**, **eval regression gate** |
+| Agent evals | `cd agent && python -m evals.run_evals` | 56 cases | metrics above |
+| Live model evals | `cd agent && LLM_API_KEY=... python -m evals.run_evals --provider openai` | 56 cases | same dataset and adversarial wrappers against a real model; manual **Live model evals** workflow |
 | End-to-end smoke | `python3 scripts/smoke.py` | 6 turns | one real conversation through the running stack: web chat → queue → worker → agent → tools → reply; price quote, completed run with `search_catalog` in its events, an above-cap discount that stays pending and undisclosed, then add-to-cart → order refused without delivery details → delivery saved → order placed with a payment link → stock reserved → owner cancels and stock returns |
-| Panel | `cd panel && npm run typecheck && npm test` | 27 tests | Persian formatting (digits, Toman, Jalali), i18n key completeness (static scan of every `t("…")` call), order status labels, embed snippets, CSV template |
-| Contract | CI job `contract` | 51 paths / 57 operations | OpenAPI parses, no dangling `$ref`, every operation has responses |
+| Panel | `cd panel && npm run typecheck && npm test` | 33 tests | Persian formatting (digits, Toman, Jalali), i18n key completeness (static scan of every `t("…")` call), order status labels, Tehran week helpers (Saturday start, Jalali day labels, grouping), embed snippets, CSV template |
+| Contract | CI job `contract` | 58 paths / 65 operations | OpenAPI parses, no dangling `$ref`, every operation has responses |
 | Docker smoke | CI job `docker` | — | `docker compose build`, `/healthz`, `/readyz`, panel HTML, then `scripts/smoke.py` |
 
 The integration tests are compiled in every `go vet -tags=integration ./...` but skip unless `TEST_DATABASE_URL` is set. CI
@@ -411,7 +414,7 @@ every variable. The important ones:
 
 - **Owner API** (`/api/*`): auth, team, catalog (+ CSV import), settings, channels, conversations, discount requests,
   agent runs/logs, reports.
-- **Internal tool API** (`/internal/tools/*`): 13 tools, all returning `{"ok":true,"data":…}` or
+- **Internal tool API** (`/internal/tools/*`): 15 tools, all returning `{"ok":true,"data":…}` or
   `{"ok":false,"error":{"code","message"}}`.
 - **Agent service** (`/v1/agent/run`, `/v1/stt/transcribe`): request/response including `decisions`, `guard_violations`,
   `tool_calls` and the guard's rule names.
@@ -446,6 +449,14 @@ from both sides, and the eval set grown from 45 to 49 cases.
 cancels unpaid orders, restores stock and tells the customer, late payments that re-take stock atomically or flag the
 order for review, cancel/fulfil owner actions with an orders API and a panel «سفارش‌ها» page, orders in the conversation
 detail, Zarinpal pending-payment reconciliation, and an end-to-end smoke that drives the whole order flow.
+
+**Phase 6 — Appointments, reminders, notifications.** Appointments API (`GET /api/appointments`, cancel, complete), the panel
+«نوبت‌ها» weekly calendar (Jalali day labels, status filters, confirm dialogs, reminder state), the customer-facing
+`get_my_appointments` / `cancel_appointment` tools with prompt rules and mock flows, one-shot reminder sweeps
+(`reminder_hours_before`, custom template with `{name}`/`{service}`/`{time}`, working-hours gated), and owner
+notifications: Telegram linking through the business bot (`/start <code>`), a JSON webhook sink, notifications for
+orders, payments, flagged late payments, appointments, handoffs, pending discounts and dead-letter escalations —
+duplicated per event and rate-limited.
 
 ---
 

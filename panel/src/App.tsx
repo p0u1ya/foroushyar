@@ -8,6 +8,7 @@ import Inbox from "./pages/Inbox";
 import Kanban from "./pages/Kanban";
 import Catalog from "./pages/Catalog";
 import Orders from "./pages/Orders";
+import Appointments from "./pages/Appointments";
 import AgentLogs from "./pages/AgentLogs";
 import Settings from "./pages/Settings";
 
@@ -34,6 +35,7 @@ export default function App() {
           <Route path="inbox" element={<Inbox />} />
           <Route path="kanban" element={<Kanban />} />
           <Route path="orders" element={<Orders />} />
+          <Route path="appointments" element={<Appointments />} />
           <Route path="catalog" element={<Catalog />} />
           <Route path="logs" element={<AgentLogs />} />
           <Route path="settings" element={<Settings />} />

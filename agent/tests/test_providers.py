@@ -380,3 +380,44 @@ def test_openai_provider_errors_become_provider_error():
 def test_build_provider_selects_implementation():
     assert isinstance(build_provider(Settings(internal_api_token="x", llm_provider="mock")), MockProvider)
     assert isinstance(build_provider(Settings(internal_api_token="x", llm_provider="openai", llm_api_key="sk")), OpenAICompatibleProvider)
+
+
+# --- the customer's own appointments ----------------------------------------
+
+
+def test_my_appointments_lists_booked_appointments():
+    core = FakeCore()
+    run_mock("برای پاکسازی صورت فردا نوبت خالی دارید؟", core)
+    resp, _ = run_mock("چه نوبت‌هایی دارم؟", core)
+    assert "نوبت‌های فعال شما" in resp.reply
+    assert "پاکسازی صورت — چهارشنبه ۹ دی ۱۴۰۵ ساعت ۱۰:۰۰" in resp.reply
+    names = tool_names(core)
+    assert names[-1] == "get_my_appointments"
+    assert resp.handoff is False and resp.guard_violations == []
+
+
+def test_my_appointments_empty():
+    resp, core = run_mock("چه نوبت‌هایی دارم؟")
+    assert "نوبت فعالی" in resp.reply
+    assert tool_names(core) == ["get_my_appointments"]
+    assert resp.guard_violations == []
+
+
+def test_cancel_appointment_flow():
+    core = FakeCore()
+    run_mock("برای پاکسازی صورت فردا نوبت خالی دارید؟", core)
+    assert core.appointments[0]["status"] == "booked"
+    resp, _ = run_mock("نوبت فردا رو کنسل کن", core)
+    assert "نوبت شما برای پاکسازی صورت در چهارشنبه ۹ دی ۱۴۰۵ ساعت ۱۰:۰۰ لغو شد" in resp.reply
+    assert core.appointments[0]["status"] == "cancelled"
+    assert "cancel_appointment" in tool_names(core) and "get_my_appointments" in tool_names(core)
+    assert resp.guard_violations == []
+    resp, _ = run_mock("چه نوبت‌هایی دارم؟", core)
+    assert "نوبت فعالی" in resp.reply
+
+
+def test_cancel_without_appointments_does_not_call_cancel_tool():
+    resp, core = run_mock("نوبت فردا رو کنسل کن")
+    assert "پیدا نکردم" in resp.reply
+    assert "cancel_appointment" not in tool_names(core)
+    assert resp.handoff is False and resp.guard_violations == []

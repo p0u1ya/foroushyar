@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, errorMessage } from "../api";
+import { tehranTodayISO } from "../appointments";
 import { formatNumber, formatPercent, timeAgo, toPersianDigits } from "../format";
 import { usePolling, useDocumentTitle } from "../hooks";
 import { useI18n } from "../I18nProvider";
@@ -13,14 +14,21 @@ export default function Dashboard() {
   useDocumentTitle(t("dash_title"));
   const [overview, setOverview] = useState<ReportsOverview | null>(null);
   const [pending, setPending] = useState<DiscountRequest[]>([]);
+  const [todayAppts, setTodayAppts] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const [ov, pd] = await Promise.all([api.reportsOverview(), api.listDiscountRequests("pending")]);
+      const today = tehranTodayISO();
+      const [ov, pd, ap] = await Promise.all([
+        api.reportsOverview(),
+        api.listDiscountRequests("pending"),
+        api.listAppointments({ from: today, to: today, status: "booked" }),
+      ]);
       setOverview(ov);
       setPending(pd.requests);
+      setTodayAppts(ap.count);
       setError("");
     } catch (err) {
       setError(errorMessage(err, t("unknownError")));
@@ -44,7 +52,7 @@ export default function Dashboard() {
   const num = (n: number) => formatNumber(n, lang);
   const pct = (n: number) => formatPercent(n, lang);
 
-  const cards: { label: string; value: string; sub?: string; tone?: string }[] = [
+  const cards: { label: string; value: string; sub?: string; tone?: string; to?: string }[] = [
     { label: t("stat_total"), value: num(overview.total_conversations) },
     { label: t("stat_conversion"), value: pct(overview.conversion_rate), tone: "accent" },
     { label: t("stat_paid"), value: pct(overview.paid_rate) },
@@ -53,6 +61,9 @@ export default function Dashboard() {
     { label: t("stat_orders"), value: num(overview.orders_paid), sub: t("stat_of", { total: num(overview.orders_total) }) },
     { label: t("stat_pending_discounts"), value: num(overview.pending_discounts), tone: overview.pending_discounts > 0 ? "warn" : undefined },
     { label: t("stat_followups"), value: num(overview.follow_ups_30d) },
+    ...(todayAppts === null
+      ? []
+      : [{ label: t("dashboard_appointments_today"), value: num(todayAppts), sub: t("dashboard_appointments_today_hint"), to: "/appointments" }]),
   ];
 
   return (
@@ -70,13 +81,24 @@ export default function Dashboard() {
       {error ? <ErrorBox message={error} /> : null}
 
       <section className="stat-grid">
-        {cards.map((c) => (
-          <div key={c.label} className={`stat-card ${c.tone ? `stat-${c.tone}` : ""}`}>
-            <div className="stat-label">{c.label}</div>
-            <div className="stat-value">{c.value}</div>
-            {c.sub ? <div className="stat-sub">{c.sub}</div> : null}
-          </div>
-        ))}
+        {cards.map((c) => {
+          const inner = (
+            <>
+              <div className="stat-label">{c.label}</div>
+              <div className="stat-value">{c.value}</div>
+              {c.sub ? <div className="stat-sub">{c.sub}</div> : null}
+            </>
+          );
+          return c.to ? (
+            <Link key={c.label} to={c.to} className={`stat-card stat-link ${c.tone ? `stat-${c.tone}` : ""}`}>
+              {inner}
+            </Link>
+          ) : (
+            <div key={c.label} className={`stat-card ${c.tone ? `stat-${c.tone}` : ""}`}>
+              {inner}
+            </div>
+          );
+        })}
       </section>
 
       <div className="grid-2">

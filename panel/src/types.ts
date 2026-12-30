@@ -102,6 +102,11 @@ export interface AgentSettings {
   follow_up_max_attempts: number;
   follow_up_max_per_24h: number;
   language: "fa" | "en";
+  reminder_hours_before: number;
+  reminder_text: string;
+  owner_webhook_url: string;
+  owner_telegram_chat_id: string;
+  owner_telegram_linked: boolean;
   updated_at?: string;
 }
 
@@ -312,4 +317,40 @@ export interface ReportsOverview {
   pending_discounts: number;
   follow_ups_30d: number;
   sales_by_channel: ChannelSales[];
+}
+
+export type AppointmentStatus = "booked" | "completed" | "cancelled";
+
+export interface Appointment {
+  id: string;
+  status: AppointmentStatus;
+  service_id: string;
+  service_name: string;
+  conversation_id: string;
+  contact_name: string;
+  starts_at: string;
+  ends_at: string;
+  date_iso: string;
+  jalali_label: string;
+  time_label: string;
+  price_toman: number;
+  price_label: string;
+  reminder_sent_at: string | null;
+  cancelled_at: string | null;
+  completed_at: string | null;
+  cancelled_by: string;
+  created_at: string;
+}
+
+export interface TelegramLinkResponse {
+  code: string;
+  bot_username: string;
+  deep_link: string;
+  expires_note: string;
+}
+
+export interface TestNotificationResponse {
+  ok: boolean;
+  sent: string[];
+  failed: Record<string, string>;
 }

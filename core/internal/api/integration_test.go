@@ -53,7 +53,7 @@ type testEnv struct {
 	srv  *api.Server
 }
 
-func setup(t *testing.T) *testEnv {
+func setup(t *testing.T, opts ...func(*config.Config)) *testEnv {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
@@ -111,6 +111,10 @@ func setup(t *testing.T) *testEnv {
 		PaymentTTL:            10 * time.Second, // expiry is driven by sweeping with a future clock
 		OrderSweepInterval:    time.Hour,
 		PaymentReconcileAfter: time.Hour,
+		OwnerNotifyPerMinute:  20,
+	}
+	for _, opt := range opts {
+		opt(&cfg)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := api.New(cfg, pool, rdb, log)
@@ -263,6 +267,13 @@ func (e *testEnv) newRun(b business, conversationID string) string {
 
 func (e *testEnv) openAllWeek(b business) {
 	e.t.Helper()
+	e.putSettings(b, nil)
+}
+
+// putSettings saves the full settings payload (all days open 10:00-22:00)
+// with optional overrides, and returns the saved settings.
+func (e *testEnv) putSettings(b business, overrides map[string]any) map[string]any {
+	e.t.Helper()
 	status, body := e.do(http.MethodGet, "/api/settings", b.token, nil)
 	e.mustStatus(status, http.StatusOK, "get settings", body)
 	settings := obj(body, "settings")
@@ -271,19 +282,17 @@ func (e *testEnv) openAllWeek(b business) {
 		days[k] = map[string]any{"open": "10:00", "close": "22:00"}
 	}
 	payload := map[string]any{
-		"tone":                   "friendly",
-		"discount_cap_percent":   settings["discount_cap_percent"],
-		"working_hours":          days,
-		"delivery_policy":        "ارسال با پیک ۱ تا ۲ روز کاری.",
-		"canned_replies":         []any{},
-		"follow_up_enabled":      false,
-		"follow_up_delay_hours":  24,
-		"follow_up_max_attempts": 2,
-		"follow_up_max_per_24h":  2,
-		"language":               "fa",
+		"tone": "friendly", "discount_cap_percent": settings["discount_cap_percent"], "working_hours": days,
+		"delivery_policy": "ارسال با پیک ۱ تا ۲ روز کاری.", "canned_replies": []any{},
+		"follow_up_enabled": false, "follow_up_delay_hours": 24, "follow_up_max_attempts": 2, "follow_up_max_per_24h": 2,
+		"language": "fa", "reminder_hours_before": 0, "reminder_text": "", "owner_webhook_url": "",
+	}
+	for k, v := range overrides {
+		payload[k] = v
 	}
 	status, body = e.do(http.MethodPut, "/api/settings", b.token, payload)
 	e.mustStatus(status, http.StatusOK, "update settings", body)
+	return body
 }
 
 // --- response accessors -----------------------------------------------------
@@ -1001,4 +1010,452 @@ func TestIntegrationOrderLifecycle(t *testing.T) {
 	}
 	status, body = e.do(http.MethodPost, "/api/orders/"+order2+"/cancel", b.token, nil)
 	e.mustStatus(status, http.StatusNotFound, "B cancel A's order", body)
+}
+
+// --- appointments, reminders and owner notifications -------------------------
+
+// doWithHeaders is do() with extra request headers (e.g. the Telegram secret).
+func (e *testEnv) doWithHeaders(method, path string, body any, headers map[string]string) (int, map[string]any) {
+	e.t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		e.t.Fatalf("marshal %s %s: %v", method, path, err)
+	}
+	req, err := http.NewRequest(method, e.base+path, bytes.NewReader(raw))
+	if err != nil {
+		e.t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	var parsed map[string]any
+	if len(bytes.TrimSpace(out)) > 0 {
+		_ = json.Unmarshal(out, &parsed)
+	}
+	return resp.StatusCode, parsed
+}
+
+type fakeTelegram struct {
+	mu       sync.Mutex
+	messages []map[string]any
+}
+
+func (f *fakeTelegram) sent() []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]map[string]any, len(f.messages))
+	copy(out, f.messages)
+	return out
+}
+
+func (f *fakeTelegram) textsContaining(needle string) int {
+	n := 0
+	for _, m := range f.sent() {
+		if s, _ := m["text"].(string); strings.Contains(s, needle) {
+			n++
+		}
+	}
+	return n
+}
+
+func newFakeTelegram(t *testing.T) (*httptest.Server, *fakeTelegram) {
+	t.Helper()
+	ft := &fakeTelegram{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/getMe"):
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"Demo","username":"demo_shop_bot"}}`))
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			var body map[string]any
+			_ = json.Unmarshal(raw, &body)
+			ft.mu.Lock()
+			ft.messages = append(ft.messages, body)
+			ft.mu.Unlock()
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":1}}`))
+		default:
+			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, ft
+}
+
+type hookCapture struct {
+	mu   sync.Mutex
+	msgs []map[string]any
+}
+
+func (h *hookCapture) ofKind(kind string) []map[string]any {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []map[string]any
+	for _, m := range h.msgs {
+		if m["kind"] == kind {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func newHookServer(t *testing.T) (*httptest.Server, *hookCapture) {
+	t.Helper()
+	hc := &hookCapture{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var msg map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		hc.mu.Lock()
+		hc.msgs = append(hc.msgs, msg)
+		hc.mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, hc
+}
+
+// TestIntegrationAppointmentsAndNotifications covers the owner's appointment
+// API, the customer-facing appointment tools, reminder sweeps and owner
+// notifications through a webhook sink and a linked Telegram chat.
+func TestIntegrationAppointmentsAndNotifications(t *testing.T) {
+	ctx := context.Background()
+	tgSrv, tg := newFakeTelegram(t)
+	hookSrv, hook := newHookServer(t)
+	e := setup(t, func(c *config.Config) {
+		c.TelegramAPIBase = tgSrv.URL
+		c.TelegramValidate = true
+	})
+	tehran, err := time.LoadLocation("Asia/Tehran")
+	if err != nil {
+		t.Fatalf("load Tehran timezone: %v", err)
+	}
+	a := e.signup("کلینیک آرام")
+	b := e.signup("فروشگاه دوم")
+	e.openAllWeek(a)
+	serviceID := e.createCatalogItem(a, map[string]any{
+		"kind": "service", "name": "پاکسازی صورت", "description": "پاکسازی", "price_toman": 450000, "duration_minutes": 45, "active": true,
+	})
+	_, key := e.createWebChannel(a)
+	convID := e.webchatVisitor(key)
+
+	// Configure the owner webhook before booking so the booking notification lands there.
+	saved := e.putSettings(a, map[string]any{"owner_webhook_url": hookSrv.URL})
+	if str(saved, "owner_webhook_url") != hookSrv.URL {
+		t.Fatalf("webhook url was not saved: %v", saved)
+	}
+
+	// --- book tomorrow's first slot through the tool API --------------------
+	tok := e.toolToken(a, convID, e.newRun(a, convID))
+	status, body := e.do(http.MethodPost, "/internal/tools/availability/check", tok, map[string]any{"service_id": serviceID, "date": "tomorrow"})
+	e.mustStatus(status, http.StatusOK, "availability for tomorrow", body)
+	slots := list(obj(body, "data"), "slots")
+	if len(slots) == 0 {
+		t.Fatalf("no slots tomorrow: %v", body)
+	}
+	firstSlot := str(slots[0].(map[string]any), "start_iso")
+	bookTok := e.toolToken(a, convID, e.newRun(a, convID))
+	status, body = e.do(http.MethodPost, "/internal/tools/appointments", bookTok, map[string]any{"service_id": serviceID, "start_iso": firstSlot})
+	e.mustStatus(status, http.StatusOK, "book appointment", body)
+	if obj(body, "data")["booked"] != true {
+		t.Fatalf("booking failed: %v", body)
+	}
+	apt1 := str(obj(body, "data"), "appointment_id")
+
+	bookedHook := hook.ofKind("appointment_booked")
+	if len(bookedHook) != 1 {
+		t.Fatalf("expected 1 appointment_booked owner notification, got %d", len(bookedHook))
+	}
+	if text := str(bookedHook[0], "text"); !strings.Contains(text, "پاکسازی صورت") || !strings.Contains(text, "مهمان وب") {
+		t.Fatalf("appointment_booked notification text unexpected: %q", text)
+	}
+
+	// --- owner API: list, tenant scoping -------------------------------------
+	nowT := time.Now().In(tehran)
+	from := nowT.AddDate(0, 0, -1).Format("2006-01-02")
+	to := nowT.AddDate(0, 0, 3).Format("2006-01-02")
+	tomorrowISO := nowT.AddDate(0, 0, 1).Format("2006-01-02")
+	status, body = e.do(http.MethodGet, "/api/appointments?from="+from+"&to="+to, a.token, nil)
+	e.mustStatus(status, http.StatusOK, "list appointments", body)
+	var listed map[string]any
+	for _, raw := range list(body, "appointments") {
+		if ap := raw.(map[string]any); str(ap, "id") == apt1 {
+			listed = ap
+		}
+	}
+	if listed == nil {
+		t.Fatalf("booked appointment %s missing from /api/appointments", apt1)
+	}
+	if str(listed, "status") != "booked" || str(listed, "service_name") != "پاکسازی صورت" ||
+		str(listed, "contact_name") != "مهمان وب" || str(listed, "date_iso") != tomorrowISO ||
+		str(listed, "time_label") == "" || !strings.Contains(str(listed, "jalali_label"), "۱۰:۰۰") || str(listed, "price_label") == "" {
+		t.Fatalf("appointment listing unexpected: %v", listed)
+	}
+	status, body = e.do(http.MethodGet, "/api/appointments?from="+from+"&to="+to, b.token, nil)
+	e.mustStatus(status, http.StatusOK, "B list appointments", body)
+	if got := len(list(body, "appointments")); got != 0 {
+		t.Fatalf("tenant B sees %d appointments, want 0", got)
+	}
+	status, body = e.do(http.MethodPost, "/api/appointments/"+apt1+"/cancel", b.token, nil)
+	e.mustStatus(status, http.StatusNotFound, "B cancel A's appointment", body)
+
+	// --- owner cancels: customer told, slot free again, conflicts enforced ---
+	status, body = e.do(http.MethodPost, "/api/appointments/"+apt1+"/cancel", a.token, nil)
+	e.mustStatus(status, http.StatusOK, "owner cancel appointment", body)
+	if ap := obj(body, "appointment"); str(ap, "status") != "cancelled" || str(ap, "cancelled_by") != "owner" {
+		t.Fatalf("cancel did not mark the appointment cancelled by owner: %v", body)
+	}
+	if !e.conversationHasMessage(a, convID, "توسط فروشگاه لغو شد") {
+		t.Fatalf("customer was not told about the cancelled appointment")
+	}
+	availTok := e.toolToken(a, convID, e.newRun(a, convID))
+	status, body = e.do(http.MethodPost, "/internal/tools/availability/check", availTok, map[string]any{"service_id": serviceID, "date": "tomorrow"})
+	e.mustStatus(status, http.StatusOK, "availability after cancel", body)
+	freeAgain := false
+	for _, raw := range list(obj(body, "data"), "slots") {
+		if str(raw.(map[string]any), "start_iso") == firstSlot {
+			freeAgain = true
+		}
+	}
+	if !freeAgain {
+		t.Fatalf("cancelled slot %s is not bookable again", firstSlot)
+	}
+	status, body = e.do(http.MethodPost, "/api/appointments/"+apt1+"/cancel", a.token, nil)
+	e.mustStatus(status, http.StatusConflict, "cancel appointment twice", body)
+	status, body = e.do(http.MethodPost, "/api/appointments/"+apt1+"/complete", a.token, nil)
+	e.mustStatus(status, http.StatusConflict, "complete a cancelled appointment", body)
+
+	// --- rebook and complete --------------------------------------------------
+	bookTok2 := e.toolToken(a, convID, e.newRun(a, convID))
+	status, body = e.do(http.MethodPost, "/internal/tools/appointments", bookTok2, map[string]any{"service_id": serviceID, "start_iso": firstSlot})
+	e.mustStatus(status, http.StatusOK, "rebook", body)
+	apt2 := str(obj(body, "data"), "appointment_id")
+	status, body = e.do(http.MethodPost, "/api/appointments/"+apt2+"/complete", a.token, nil)
+	e.mustStatus(status, http.StatusOK, "complete appointment", body)
+	if str(obj(body, "appointment"), "status") != "completed" {
+		t.Fatalf("complete did not mark the appointment completed: %v", body)
+	}
+	status, body = e.do(http.MethodPost, "/api/appointments/"+apt2+"/complete", a.token, nil)
+	e.mustStatus(status, http.StatusConflict, "complete appointment twice", body)
+
+	// --- customer tools: list my appointments, cancel one ---------------------
+	bookTok3 := e.toolToken(a, convID, e.newRun(a, convID))
+	status, body = e.do(http.MethodPost, "/internal/tools/appointments", bookTok3, map[string]any{"service_id": serviceID, "start_iso": firstSlot})
+	e.mustStatus(status, http.StatusOK, "third booking", body)
+	apt3 := str(obj(body, "data"), "appointment_id")
+	listTok := e.toolToken(a, convID, e.newRun(a, convID))
+	status, body = e.do(http.MethodPost, "/internal/tools/appointments/list", listTok, map[string]any{})
+	e.mustStatus(status, http.StatusOK, "list my appointments", body)
+	mine := list(obj(body, "data"), "appointments")
+	if len(mine) != 1 || str(mine[0].(map[string]any), "appointment_id") != apt3 || str(mine[0].(map[string]any), "service_name") != "پاکسازی صورت" {
+		t.Fatalf("appointments/list returned %v, want only %s", mine, apt3)
+	}
+	cancelTok := e.toolToken(a, convID, e.newRun(a, convID))
+	status, body = e.do(http.MethodPost, "/internal/tools/appointments/cancel", cancelTok, map[string]any{"appointment_id": apt3})
+	e.mustStatus(status, http.StatusOK, "customer cancel", body)
+	if obj(body, "data")["cancelled"] != true {
+		t.Fatalf("customer cancel failed: %v", body)
+	}
+	cancelTok2 := e.toolToken(a, convID, e.newRun(a, convID))
+	status, body = e.do(http.MethodPost, "/internal/tools/appointments/cancel", cancelTok2, map[string]any{"appointment_id": apt3})
+	if obj(body, "data")["cancelled"] != false || str(obj(body, "data"), "reason") != "not_booked" {
+		t.Fatalf("cancelling twice must report not_booked: %v", body)
+	}
+	cancelTok3 := e.toolToken(a, convID, e.newRun(a, convID))
+	status, body = e.do(http.MethodPost, "/internal/tools/appointments/cancel", cancelTok3, map[string]any{"appointment_id": uuid.NewString()})
+	if obj(body, "data")["cancelled"] != false || str(obj(body, "data"), "reason") != "not_found" {
+		t.Fatalf("cancelling an unknown appointment must report not_found: %v", body)
+	}
+	// A past appointment cannot be cancelled by the customer.
+	var contactID string
+	if err := e.pool.QueryRow(ctx, `SELECT contact_id FROM conversations WHERE id=$1`, convID).Scan(&contactID); err != nil {
+		t.Fatalf("read contact id: %v", err)
+	}
+	pastID := uuid.NewString()
+	if _, err := e.pool.Exec(ctx, `
+		INSERT INTO appointments(id,business_id,conversation_id,contact_id,service_id,starts_at,ends_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7)`, pastID, a.businessID, convID, contactID, serviceID, nowT.Add(-2*time.Hour), nowT.Add(-1*time.Hour)); err != nil {
+		t.Fatalf("insert past appointment: %v", err)
+	}
+	pastTok := e.toolToken(a, convID, e.newRun(a, convID))
+	status, body = e.do(http.MethodPost, "/internal/tools/appointments/cancel", pastTok, map[string]any{"appointment_id": pastID})
+	if obj(body, "data")["cancelled"] != false || str(obj(body, "data"), "reason") != "in_past" {
+		t.Fatalf("cancelling a past appointment must report in_past: %v", body)
+	}
+	if got := len(hook.ofKind("appointment_cancelled")); got != 1 {
+		t.Fatalf("expected 1 appointment_cancelled owner notification (customer cancel), got %d", got)
+	}
+
+	// --- reminders: once per appointment, inside working hours, off when 0 ---
+	insertAppt := func(startsAt time.Time) string {
+		id := uuid.NewString()
+		if _, err := e.pool.Exec(ctx, `
+			INSERT INTO appointments(id,business_id,conversation_id,contact_id,service_id,starts_at,ends_at)
+			VALUES($1,$2,$3,$4,$5,$6,$7)`, id, a.businessID, convID, contactID, serviceID, startsAt, startsAt.Add(45*time.Minute)); err != nil {
+			t.Fatalf("insert appointment: %v", err)
+		}
+		return id
+	}
+	noon := time.Date(nowT.Year(), nowT.Month(), nowT.Day(), 12, 0, 0, 0, tehran)
+	rem1 := insertAppt(noon.Add(3 * time.Hour))
+	e.putSettings(a, map[string]any{
+		"owner_webhook_url": hookSrv.URL, "reminder_hours_before": 24,
+		"reminder_text": "یادآوری {name}: {service} در {time}",
+	})
+	sent, err := e.srv.SendAppointmentReminders(ctx, noon)
+	if err != nil || sent != 1 {
+		t.Fatalf("first reminder sweep: sent=%d err=%v, want 1", sent, err)
+	}
+	if !e.conversationHasMessage(a, convID, "یادآوری مهمان وب: پاکسازی صورت در ") {
+		t.Fatalf("reminder message was not delivered to the conversation")
+	}
+	var reminderSentAt *time.Time
+	if err := e.pool.QueryRow(ctx, `SELECT reminder_sent_at FROM appointments WHERE id=$1`, rem1).Scan(&reminderSentAt); err != nil || reminderSentAt == nil {
+		t.Fatalf("reminder_sent_at not set for %s (err=%v)", rem1, err)
+	}
+	if sent, err = e.srv.SendAppointmentReminders(ctx, noon); err != nil || sent != 0 {
+		t.Fatalf("second reminder sweep must not resend: sent=%d err=%v", sent, err)
+	}
+	night := time.Date(nowT.Year(), nowT.Month(), nowT.Day(), 23, 30, 0, 0, tehran)
+	rem2 := insertAppt(noon.Add(5 * time.Hour))
+	if sent, err = e.srv.SendAppointmentReminders(ctx, night); err != nil || sent != 0 {
+		t.Fatalf("reminders outside working hours must be skipped: sent=%d err=%v", sent, err)
+	}
+	var sentAt *time.Time
+	if err := e.pool.QueryRow(ctx, `SELECT reminder_sent_at FROM appointments WHERE id=$1`, rem2).Scan(&sentAt); err != nil || sentAt != nil {
+		t.Fatalf("reminder_sent_at must stay NULL outside working hours (err=%v)", err)
+	}
+	if sent, err = e.srv.SendAppointmentReminders(ctx, noon); err != nil || sent != 1 {
+		t.Fatalf("reminder inside working hours: sent=%d err=%v, want 1", sent, err)
+	}
+	e.putSettings(a, map[string]any{"owner_webhook_url": hookSrv.URL, "reminder_hours_before": 0})
+	insertAppt(noon.Add(4 * time.Hour))
+	if sent, err = e.srv.SendAppointmentReminders(ctx, noon); err != nil || sent != 0 {
+		t.Fatalf("reminders must be off when reminder_hours_before=0: sent=%d err=%v", sent, err)
+	}
+
+	// --- owner notifications: Telegram linking + dedupe across sinks ----------
+	status, body = e.do(http.MethodPost, "/api/channels/telegram", a.token, map[string]any{"name": "ربات فروشگاه", "bot_token": "123456:TEST-TOKEN"})
+	e.mustStatus(status, http.StatusCreated, "connect telegram channel", body)
+	tgChannelID := str(body, "id")
+	if str(body, "bot_username") != "demo_shop_bot" {
+		t.Fatalf("fake getMe username not stored: %v", body)
+	}
+	var tgSecret string
+	if err := e.pool.QueryRow(ctx, `SELECT webhook_secret FROM channels WHERE id=$1`, tgChannelID).Scan(&tgSecret); err != nil {
+		t.Fatalf("read webhook secret: %v", err)
+	}
+	status, body = e.do(http.MethodPost, "/api/settings/telegram-link", a.token, nil)
+	e.mustStatus(status, http.StatusOK, "create telegram link", body)
+	linkCode := str(body, "code")
+	if linkCode == "" || str(body, "bot_username") != "demo_shop_bot" || !strings.Contains(str(body, "deep_link"), "?start="+linkCode) {
+		t.Fatalf("telegram link response unexpected: %v", body)
+	}
+	startUpdate := map[string]any{
+		"update_id": 1001,
+		"message": map[string]any{
+			"message_id": 5,
+			"from":       map[string]any{"id": 777, "first_name": "Owner"},
+			"chat":       map[string]any{"id": 777, "type": "private"},
+			"text":       "/start " + linkCode,
+		},
+	}
+	status, body = e.doWithHeaders(http.MethodPost, "/webhooks/telegram/"+tgChannelID, startUpdate, map[string]string{"X-Telegram-Bot-Api-Secret-Token": tgSecret})
+	e.mustStatus(status, http.StatusOK, "telegram /start webhook", body)
+	if tg.textsContaining("اعلان‌های مدیریت فروشگاه فعال شد") != 1 {
+		t.Fatalf("owner did not receive the Telegram link confirmation: %v", tg.sent())
+	}
+	status, body = e.do(http.MethodGet, "/api/settings", a.token, nil)
+	e.mustStatus(status, http.StatusOK, "settings after link", body)
+	if obj(body, "settings")["owner_telegram_linked"] != true || str(obj(body, "settings"), "owner_telegram_chat_id") != "777" {
+		t.Fatalf("settings do not show the linked Telegram chat: %v", obj(body, "settings"))
+	}
+
+	// Pending discount notifies both sinks once; a repeated request is deduped.
+	discTok1 := e.toolToken(a, convID, e.newRun(a, convID))
+	status, body = e.do(http.MethodPost, "/internal/tools/discounts/request", discTok1, map[string]any{"percent": 30, "reason": "درخواست اول"})
+	e.mustStatus(status, http.StatusOK, "first pending discount", body)
+	if obj(body, "data")["status"] != "pending_approval" {
+		t.Fatalf("expected pending_approval: %v", body)
+	}
+	discTok2 := e.toolToken(a, convID, e.newRun(a, convID))
+	status, body = e.do(http.MethodPost, "/internal/tools/discounts/request", discTok2, map[string]any{"percent": 25, "reason": "درخواست دوم"})
+	e.mustStatus(status, http.StatusOK, "second pending discount", body)
+	if got := len(hook.ofKind("pending_discount")); got != 1 {
+		t.Fatalf("webhook must receive exactly one pending_discount notification, got %d", got)
+	}
+	if got := tg.textsContaining("درخواست تخفیف در انتظار تأیید"); got != 1 {
+		t.Fatalf("telegram must receive exactly one pending_discount notification, got %d", got)
+	}
+	var sentCount, failedCount int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE status='sent'), count(*) FILTER (WHERE status='failed') FROM owner_notifications WHERE business_id=$1`, a.businessID).Scan(&sentCount, &failedCount); err != nil {
+		t.Fatalf("read owner_notifications: %v", err)
+	}
+	// 3 appointment_booked + 1 appointment_cancelled + 1 pending_discount
+	if sentCount != 5 || failedCount != 0 {
+		t.Fatalf("owner_notifications: sent=%d failed=%d, want sent=5 and failed=0", sentCount, failedCount)
+	}
+
+	// Test endpoint reports both sinks, then unlink leaves only the webhook.
+	status, body = e.do(http.MethodPost, "/api/settings/notifications/test", a.token, nil)
+	e.mustStatus(status, http.StatusOK, "test notification", body)
+	if body["ok"] != true || len(list(body, "sent")) != 2 {
+		t.Fatalf("test notification should reach both sinks: %v", body)
+	}
+	status, body = e.do(http.MethodDelete, "/api/settings/telegram-link", a.token, nil)
+	e.mustStatus(status, http.StatusOK, "unlink telegram", body)
+	status, body = e.do(http.MethodGet, "/api/settings", a.token, nil)
+	e.mustStatus(status, http.StatusOK, "settings after unlink", body)
+	if obj(body, "settings")["owner_telegram_linked"] != false {
+		t.Fatalf("telegram should be unlinked: %v", obj(body, "settings"))
+	}
+	status, body = e.do(http.MethodPost, "/api/settings/notifications/test", a.token, nil)
+	e.mustStatus(status, http.StatusOK, "test notification after unlink", body)
+	if sentList := list(body, "sent"); len(sentList) != 1 || sentList[0] != "webhook" {
+		t.Fatalf("after unlink only the webhook sink should be used: %v", body)
+	}
+
+	// --- order and payment notifications --------------------------------------
+	productID := e.createCatalogItem(a, map[string]any{
+		"kind": "product", "name": "کرم آبرسان صورت", "description": "آبرسان", "price_toman": 285000, "stock": 5, "active": true,
+	})
+	e.toolCall(a, convID, "/cart/add", map[string]any{"item_id": productID, "quantity": 1})
+	e.toolCall(a, convID, "/delivery-info", map[string]any{
+		"recipient_name": "مهمان وب", "phone": "09123456789", "city": "تهران", "address": "خیابان ولیعصر، پلاک ۱۰",
+	})
+	placed := e.toolCall(a, convID, "/orders", map[string]any{})
+	if placed["placed"] != true {
+		t.Fatalf("place order failed: %v", placed)
+	}
+	orderID := str(obj(placed, "order"), "order_id")
+	orderHook := hook.ofKind("order_placed")
+	if len(orderHook) != 1 {
+		t.Fatalf("expected 1 order_placed notification, got %d", len(orderHook))
+	}
+	if text := str(orderHook[0], "text"); !strings.Contains(text, "۲۸۵٬۰۰۰ تومان") || !strings.Contains(text, "کرم آبرسان صورت") || !strings.Contains(text, "مشتری: مهمان وب") {
+		t.Fatalf("order_placed notification text unexpected: %q", text)
+	}
+	link := e.toolCall(a, convID, "/payments/link", map[string]any{"order_id": orderID})
+	u, err := url.Parse(str(link, "payment_url"))
+	if err != nil {
+		t.Fatalf("payment_url invalid: %v", link)
+	}
+	status, body = e.do(http.MethodPost, "/api/public/payments/"+str(link, "payment_id")+"/complete", "", map[string]any{"token": u.Query().Get("token")})
+	e.mustStatus(status, http.StatusOK, "complete payment", body)
+	paidHook := hook.ofKind("payment_paid")
+	if len(paidHook) != 1 {
+		t.Fatalf("expected 1 payment_paid notification, got %d", len(paidHook))
+	}
+	if text := str(paidHook[0], "text"); !strings.Contains(text, "۲۸۵٬۰۰۰ تومان") || !strings.Contains(text, "مشتری: مهمان وب") {
+		t.Fatalf("payment_paid notification text unexpected: %q", text)
+	}
 }

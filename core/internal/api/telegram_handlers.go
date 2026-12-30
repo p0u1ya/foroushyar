@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/foroushyar/foroushyar/core/internal/auth"
 	"github.com/foroushyar/foroushyar/core/internal/channel"
+	"github.com/foroushyar/foroushyar/core/internal/cryptoutil"
 )
 
 // handleTelegramWebhook receives updates for one tenant bot. The URL only
@@ -54,6 +56,18 @@ func (s *Server) handleTelegramWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ignored": true})
 		return
 	}
+	// Owner notification linking: the owner sends "/start <code>" to the
+	// business bot; the code ties this chat to the business's notifications.
+	if text := strings.TrimSpace(msg.Text); strings.HasPrefix(text, "/start") {
+		fields := strings.Fields(text)
+		code := ""
+		if len(fields) > 1 {
+			code = fields[1]
+		}
+		s.handleTelegramStart(r.Context(), businessID, encCreds, msg.Chat.ID, code)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "owner_link": true})
+		return
+	}
 	contactName := strings.TrimSpace(msg.From.FirstName + " " + msg.From.LastName)
 	if contactName == "" {
 		contactName = "مشتری تلگرام"
@@ -81,4 +95,38 @@ func (s *Server) handleTelegramWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conversation_id": res.ConversationID, "queued": res.Status == "bot"})
+}
+
+// handleTelegramStart links the owner's Telegram chat to the business so owner
+// notifications reach it. A valid, unused code from the panel is required; the
+// chat id is stored on agent_settings and the code is cleared.
+func (s *Server) handleTelegramStart(ctx context.Context, businessID, encCreds string, chatID int64, code string) {
+	send := func(text string) {
+		plain, err := cryptoutil.Decrypt(s.cfg.CredentialsKey, encCreds)
+		if err != nil {
+			return
+		}
+		token, err := channel.ParseTelegramCredentials(plain)
+		if err != nil {
+			return
+		}
+		_, _ = s.telegram.SendMessage(ctx, token, chatID, text)
+	}
+	if code == "" {
+		send("برای اتصال اعلان‌های مدیریت، از پنل فروشگاه کد اتصال بگیرید و روی دکمه «اتصال» بزنید.")
+		return
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE agent_settings SET owner_telegram_chat_id=$3, owner_link_code='', updated_at=now()
+		WHERE business_id=$1 AND owner_link_code=$2`, businessID, code, strconv.FormatInt(chatID, 10))
+	if err != nil {
+		s.log.Warn("owner telegram link failed", "error", err.Error(), "business_id", businessID)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		send("کد اتصال نامعتبر یا منقضی شده است. از پنل فروشگاه کد جدید بگیرید.")
+		return
+	}
+	s.logEvent(ctx, businessID, "", "", "owner_linked", "", map[string]any{"chat_id": chatID})
+	send("✅ اعلان‌های مدیریت فروشگاه فعال شد. از این پس سفارش‌های جدید، پرداخت‌ها، نوبت‌ها و گفتگوهای ارجاع‌شده را همین‌جا به شما اطلاع می‌دهم.")
 }

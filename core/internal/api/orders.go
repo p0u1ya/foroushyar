@@ -209,6 +209,11 @@ func (s *Server) orderSweepAndLog(ctx context.Context) {
 	} else if n > 0 {
 		s.log.Info("reconciled pending payments", "count", n)
 	}
+	if n, err := s.SendAppointmentReminders(ctx, now); err != nil {
+		s.log.Warn("appointment reminder sweep failed", "error", err.Error())
+	} else if n > 0 {
+		s.log.Info("appointment reminders sent", "count", n)
+	}
 }
 
 // ExpireUnpaidOrders cancels pending_payment orders past their deadline,

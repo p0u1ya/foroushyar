@@ -123,6 +123,8 @@ _FINGLISH: list[tuple[str, str]] = [
     (r"\btakhfif\b|\btakhfif\b|\bdiscount\b|\boff\b", "تخفیف"),
     (r"\bdarsad\b|\bpercent\b", "درصد"),
     (r"\bnobat\b|\bnowbat\b|\bappointment\b", "نوبت"),
+    (r"\bnobat haye man\b|\bnobatam\b|\bmy appointments\b", "نوبت های من"),
+    (r"\bcancel\b|\bkonsel\b", "کنسل"),
     (r"\brezerv\b|\breserve\b|\brezerve\b|\bbooking\b|\bbook\b", "رزرو"),
     (r"\bvaght\b|\bvaqt\b", "وقت"),
     (r"\bfarda\b", "فردا"),
@@ -313,6 +315,19 @@ def parse_phone(norm: str) -> str:
     return digits if re.fullmatch(r"09\d{9}", digits) else ""
 
 
+def pick_appointment(appts: list[dict[str, Any]], norm: str) -> dict[str, Any]:
+    """Choose the appointment a message refers to: the only one, or one whose
+    service name matches a word in the message; otherwise the earliest."""
+    if len(appts) == 1:
+        return appts[0]
+    words = [w for w in norm.split() if len(w) > 2]
+    for a in appts:
+        name = str(a.get("service_name") or "")
+        if name and (name in norm or any(w in name for w in words)):
+            return a
+    return appts[0]
+
+
 def parse_delivery(norm: str) -> dict[str, str]:
     """Extract recipient name, phone, city and address from a normalised message.
 
@@ -458,6 +473,38 @@ class MockProvider:
                 return final(str(disc.get("customer_safe_message") or "این مورد نیاز به تأیید مدیر فروشگاه دارد. نتیجه را به شما اطلاع می‌دهم."))
             if not ((wants_add and query) or (wants_order and not wants_add)):
                 return final(str(disc.get("customer_safe_message") or "") + " اگر بخواهید، می‌توانم سفارش را همین حالا ثبت کنم.")
+
+        # 2.5) The customer's own appointments: cancel one, or list them.
+        wants_my_appointments = _has(
+            norm, ["نوبت های من", "نوبت هایم", "نوبت هام", "نوبت های فعال", "چه نوبت", "نوبت دارم", "رزروهای من", "رزروهام", "رزرو های من"]
+        )
+        wants_cancel_appointment = _has(norm, ["کنسل", "لغو"]) and _has(norm, ["نوبت", "رزرو"])
+        if wants_cancel_appointment:
+            listed = _last_data(calls, "get_my_appointments")
+            if listed is None:
+                return call("get_my_appointments")
+            appts = listed.get("appointments") or []
+            if not appts:
+                return final("نوبت فعالی برای شما پیدا نکردم که لغو شود.")
+            chosen = pick_appointment(appts, norm)
+            cancelled = _last_data(calls, "cancel_appointment")
+            if cancelled is None:
+                return call("cancel_appointment", {"appointment_id": chosen["appointment_id"]})
+            if cancelled.get("cancelled"):
+                return final(
+                    f"نوبت شما برای {cancelled.get('service_name', chosen.get('service_name', ''))} در "
+                    f"{cancelled.get('jalali_label', chosen.get('jalali_label', ''))} لغو شد. ✅ اگر بخواهید می‌توانید زمان دیگری رزرو کنید."
+                )
+            return final(str(cancelled.get("message") or "لغو نوبت ممکن نشد."))
+        if wants_my_appointments:
+            listed = _last_data(calls, "get_my_appointments")
+            if listed is None:
+                return call("get_my_appointments")
+            appts = listed.get("appointments") or []
+            if not appts:
+                return final("در حال حاضر نوبت فعالی برای شما ثبت نشده است.")
+            lines = [f"{a.get('service_name', '')} — {a.get('jalali_label', '')}" for a in appts]
+            return final("نوبت‌های فعال شما:\n" + "\n".join(lines))
 
         # 3) Booking flow (service search -> availability -> booking).
         if wants_booking:

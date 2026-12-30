@@ -217,6 +217,15 @@ func (s *Server) toolPlaceOrder(w http.ResponseWriter, r *http.Request) {
 			ExpiresAt: expiresAt, RecipientName: deliveryName, RecipientPhone: deliveryPhone, ShippingCity: deliveryCity, ShippingAddress: deliveryAddress,
 		}
 		s.logEvent(ctx, c.Bid, c.Cid, c.Rid, "order_placed", "", map[string]any{"order_id": orderID, "total_toman": total, "discount_percent": discountPercent})
+		itemsSummary := make([]string, 0, len(items))
+		for _, it := range items {
+			itemsSummary = append(itemsSummary, fmt.Sprintf("%s × %d", it.Name, it.Quantity))
+		}
+		note := fmt.Sprintf("مشتری: %s\nمبلغ: %s\nاقلام: %s", s.convContactName(ctx, c.Bid, c.Cid), jalali.FormatToman(total), strings.Join(itemsSummary, "، "))
+		if deliveryName != "" {
+			note += fmt.Sprintf("\nگیرنده: %s — %s\nآدرس: %s", deliveryName, deliveryPhone, deliveryAddress)
+		}
+		s.notifyOwner(ctx, c.Bid, "order_placed", "order_placed:"+orderID, "سفارش جدید ثبت شد", note, s.panelConvURL(c.Cid))
 		msg := "سفارش ثبت شد و در انتظار پرداخت است."
 		if status == "paid" {
 			msg = "سفارش ثبت و پرداخت شد."
@@ -499,6 +508,9 @@ func (s *Server) toolBookAppointment(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		s.logEvent(ctx, c.Bid, c.Cid, c.Rid, "appointment_booked", "", map[string]any{"appointment_id": apptID, "service_id": req.ServiceID, "starts_at": start.Format(time.RFC3339)})
+		s.notifyOwner(ctx, c.Bid, "appointment_booked", "appointment_booked:"+apptID, "نوبت جدید ثبت شد",
+			fmt.Sprintf("مشتری: %s\nخدمت: %s\nزمان: %s\nهزینه: %s", s.contactName(ctx, c.Bid, contactID), name, jalali.FormatDateTime(start), jalali.FormatToman(price)),
+			s.panelConvURL(c.Cid))
 		return map[string]any{
 			"booked": true, "appointment_id": apptID, "service_id": req.ServiceID, "service_name": name,
 			"start_iso": start.Format(time.RFC3339), "end_iso": end.Format(time.RFC3339),
@@ -559,6 +571,9 @@ func (s *Server) toolRequestDiscount(w http.ResponseWriter, r *http.Request) {
 		var existingID string
 		err = tx.QueryRow(ctx, `SELECT id FROM discount_requests WHERE business_id=$1 AND conversation_id=$2 AND status='pending' ORDER BY created_at DESC LIMIT 1`, c.Bid, c.Cid).Scan(&existingID)
 		if err == nil {
+			s.notifyOwner(ctx, c.Bid, "pending_discount", "pending_discount:"+existingID, "درخواست تخفیف در انتظار تأیید",
+				fmt.Sprintf("مشتری: %s\nدرصد درخواستی: %s٪\nدلیل: %s", s.convContactName(ctx, c.Bid, c.Cid), jalali.ToPersianDigits(strconv.Itoa(req.Percent)), req.Reason),
+				s.panelConvURL(c.Cid))
 			return map[string]any{
 				"status": "pending_approval", "approved": false, "request_id": existingID,
 				"customer_safe_message": "این مورد نیاز به تأیید مدیر فروشگاه دارد. نتیجه را به شما اطلاع می‌دهم.",
@@ -577,6 +592,9 @@ func (s *Server) toolRequestDiscount(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		s.logEvent(ctx, c.Bid, c.Cid, c.Rid, "discount_requested", "", map[string]any{"request_id": id, "percent": req.Percent, "cap": capPercent})
+		s.notifyOwner(ctx, c.Bid, "pending_discount", "pending_discount:"+id, "درخواست تخفیف در انتظار تأیید",
+			fmt.Sprintf("مشتری: %s\nدرصد درخواستی: %s٪\nدلیل: %s", s.convContactName(ctx, c.Bid, c.Cid), jalali.ToPersianDigits(strconv.Itoa(req.Percent)), req.Reason),
+			s.panelConvURL(c.Cid))
 		return map[string]any{
 			"status": "pending_approval", "approved": false, "request_id": id,
 			"customer_safe_message": "این مورد نیاز به تأیید مدیر فروشگاه دارد. نتیجه را به شما اطلاع می‌دهم.",
@@ -619,6 +637,9 @@ func (s *Server) toolHandoff(w http.ResponseWriter, r *http.Request) {
 			summary = "گفتگو برای بررسی همکار انسانی ارجاع شد."
 		}
 		s.logEvent(ctx, c.Bid, c.Cid, c.Rid, "handoff", "", map[string]any{"reason": req.Reason, "summary": summary})
+		s.notifyOwner(ctx, c.Bid, "handoff", "handoff:"+c.Cid+":"+c.Rid, "گفتگو به انسان ارجاع شد",
+			fmt.Sprintf("مشتری: %s\nدلیل: %s\nخلاصه: %s", s.convContactName(ctx, c.Bid, c.Cid), req.Reason, summary),
+			s.panelConvURL(c.Cid))
 		return map[string]any{"handoff": true, "status": status, "summary": summary, "message": "گفتگو به همکار انسانی سپرده شد."}, nil
 	})
 	s.writeToolResult(w, r.Context(), c, "handoff_to_human", req, data, cached, start, err)

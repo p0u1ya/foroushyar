@@ -1,8 +1,9 @@
-import type { ChannelType, ConversationStatus, OrderStatus, Stage } from "./types";
+import type { AppointmentStatus, ChannelType, ConversationStatus, OrderStatus, Stage } from "./types";
 
 export const STAGES: Stage[] = ["new", "negotiating", "order_placed", "paid", "lost"];
 export const STATUSES: ConversationStatus[] = ["bot", "human", "closed"];
 export const ORDER_STATUSES: OrderStatus[] = ["pending_payment", "paid", "fulfilled", "cancelled"];
+export const APPOINTMENT_STATUSES: AppointmentStatus[] = ["booked", "completed", "cancelled"];
 
 export const STAGE_KEY: Record<Stage, string> = {
   new: "stage_new",
@@ -23,6 +24,12 @@ export const ORDER_STATUS_KEY: Record<OrderStatus, string> = {
   paid: "order_status_paid",
   fulfilled: "order_status_fulfilled",
   cancelled: "order_status_cancelled",
+};
+
+export const APPOINTMENT_STATUS_KEY: Record<AppointmentStatus, string> = {
+  booked: "appt_status_booked",
+  completed: "appt_status_completed",
+  cancelled: "appt_status_cancelled",
 };
 
 export const CHANNEL_KEY: Record<ChannelType, string> = {
@@ -66,6 +73,10 @@ export function senderKey(sender: string): string {
 
 export function orderStatusKey(status: string): string {
   return ORDER_STATUS_KEY[status as OrderStatus] ?? status;
+}
+
+export function appointmentStatusKey(status: string): string {
+  return APPOINTMENT_STATUS_KEY[status as AppointmentStatus] ?? status;
 }
 
 export function isStage(value: string): value is Stage {

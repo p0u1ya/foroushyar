@@ -168,6 +168,14 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/orders/{id}/cancel", s.requireOwner(s.handleCancelOrder))
 			r.Post("/orders/{id}/fulfill", s.requireOwner(s.handleFulfillOrder))
 
+			r.Get("/appointments", s.handleListAppointments)
+			r.Post("/appointments/{id}/cancel", s.handleCancelAppointment)
+			r.Post("/appointments/{id}/complete", s.handleCompleteAppointment)
+
+			r.Post("/settings/telegram-link", s.requireOwner(s.handleCreateTelegramLink))
+			r.Delete("/settings/telegram-link", s.requireOwner(s.handleDeleteTelegramLink))
+			r.Post("/settings/notifications/test", s.requireOwner(s.handleTestNotification))
+
 			r.Get("/agent-runs", s.handleListAgentRuns)
 			r.Get("/agent-runs/{id}", s.handleGetAgentRun)
 			r.Get("/agent-logs", s.handleListAgentLogs)
@@ -188,6 +196,8 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/payments/link", s.toolCreatePaymentLink)
 		r.Post("/availability/check", s.toolAvailabilityCheck)
 		r.Post("/appointments", s.toolBookAppointment)
+		r.Post("/appointments/list", s.toolListAppointments)
+		r.Post("/appointments/cancel", s.toolCancelAppointment)
 		r.Post("/discounts/request", s.toolRequestDiscount)
 		r.Post("/delivery-info", s.toolSetDeliveryInfo)
 		r.Post("/handoff", s.toolHandoff)

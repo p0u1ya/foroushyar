@@ -1,6 +1,6 @@
 // Typed client for the Go core's owner API. The bearer token lives in
 // localStorage; a 401 clears it and broadcasts `fy:unauthorized`.
-import type { AgentEvent, AgentRunDetail, AgentSettings, AuthResponse, CatalogInput, CatalogItem, Channel, Conversation, ConversationDetail, ConversationStatus, DiscountDecision, DiscountRequest, ImportResult, MeResponse, Message, ReportsOverview, RunSummary, SettingsResponse, Stage, TeamMember, Order } from "./types";
+import type { AgentEvent, AgentRunDetail, AgentSettings, Appointment, AuthResponse, CatalogInput, CatalogItem, Channel, Conversation, ConversationDetail, ConversationStatus, DiscountDecision, DiscountRequest, ImportResult, MeResponse, Message, ReportsOverview, RunSummary, SettingsResponse, Stage, TeamMember, Order, TelegramLinkResponse, TestNotificationResponse } from "./types";
 
 const API_BASE = ((import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE ?? "").replace(/\/$/, "");
 const TOKEN_KEY = "fy_token";
@@ -167,6 +167,16 @@ export const api = {
     request<{ ok: boolean; order: Order }>(`/api/orders/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   fulfillOrder: (id: string) =>
     request<{ ok: boolean; order: Order }>(`/api/orders/${encodeURIComponent(id)}/fulfill`, { method: "POST" }),
+
+  listAppointments: (params: { from?: string; to?: string; status?: string; conversation_id?: string; limit?: number } = {}) =>
+    request<{ appointments: Appointment[]; count: number }>(`/api/appointments${queryString(params)}`),
+  cancelAppointment: (id: string) =>
+    request<{ ok: boolean; appointment: Appointment }>(`/api/appointments/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+  completeAppointment: (id: string) =>
+    request<{ ok: boolean; appointment: Appointment }>(`/api/appointments/${encodeURIComponent(id)}/complete`, { method: "POST" }),
+  createTelegramLink: () => request<TelegramLinkResponse>("/api/settings/telegram-link", { method: "POST" }),
+  unlinkTelegram: () => request<{ ok: boolean; telegram_linked: boolean }>("/api/settings/telegram-link", { method: "DELETE" }),
+  testNotification: () => request<TestNotificationResponse>("/api/settings/notifications/test", { method: "POST" }),
 
   listAgentRuns: (params: { conversation_id?: string; limit?: number } = {}) =>
     request<{ runs: RunSummary[]; count: number }>(`/api/agent-runs${queryString(params)}`),

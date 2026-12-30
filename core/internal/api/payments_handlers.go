@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"strings"
@@ -120,6 +121,8 @@ func (s *Server) completePayment(ctx context.Context, paymentID, token, referenc
 		s.logEvent(ctx, businessID, convID, "", "payment_needs_review", "", map[string]any{"payment_id": paymentID, "order_id": orderID, "reference": reference})
 		s.metrics.payments.WithLabelValues(s.pay.Name(), "needs_review").Inc()
 		s.deliverByIdem(ctx, businessID, "payment_review:"+orderID)
+		s.notifyPayment(ctx, businessID, convID, orderID, "payment_needs_review", "پرداخت پس از پایان مهلت — نیاز به بررسی",
+			"موجودی کالا تمام شده است؛ سفارش لغو مانده و باید با مشتری هماهنگ کنید.")
 		return orderID, false, true, nil
 	}
 
@@ -142,7 +145,22 @@ func (s *Server) completePayment(ctx context.Context, paymentID, token, referenc
 	}
 	s.metrics.payments.WithLabelValues(s.pay.Name(), "paid").Inc()
 	s.deliverByIdem(ctx, businessID, "payment_paid:"+orderID)
+	s.notifyPayment(ctx, businessID, convID, orderID, "payment_paid", "پرداخت انجام شد ✅",
+		"سفارش پرداخت شد و آماده هماهنگی ارسال است.")
 	return orderID, false, false, nil
+}
+
+// notifyPayment tells the owner about a payment outcome for one order.
+func (s *Server) notifyPayment(ctx context.Context, businessID, convID, orderID, kind, title, detail string) {
+	var contactName string
+	var total int64
+	_ = s.pool.QueryRow(ctx, `
+		SELECT ct.name, o.total_toman FROM orders o
+		JOIN conversations c ON c.id=o.conversation_id AND c.business_id=o.business_id
+		JOIN contacts ct ON ct.id=c.contact_id AND ct.business_id=c.business_id
+		WHERE o.id=$1 AND o.business_id=$2`, orderID, businessID).Scan(&contactName, &total)
+	text := fmt.Sprintf("مشتری: %s\nسفارش %s — مبلغ %s\n%s", contactName, shortID(orderID), jalali.FormatToman(total), detail)
+	s.notifyOwner(ctx, businessID, kind, kind+":"+orderID, title, text, s.panelConvURL(convID))
 }
 
 func (s *Server) handleTestPaymentComplete(w http.ResponseWriter, r *http.Request) {

@@ -38,6 +38,11 @@ type agentSettingsDTO struct {
 	FollowUpMaxAttempts int             `json:"follow_up_max_attempts"`
 	FollowUpMaxPer24h   int             `json:"follow_up_max_per_24h"`
 	Language            string          `json:"language"`
+	ReminderHoursBefore int             `json:"reminder_hours_before"`
+	ReminderText        string          `json:"reminder_text"`
+	OwnerWebhookURL     string          `json:"owner_webhook_url"`
+	OwnerTelegramChatID string          `json:"owner_telegram_chat_id"`
+	OwnerTelegramLinked bool            `json:"owner_telegram_linked"`
 	UpdatedAt           time.Time       `json:"updated_at"`
 }
 
@@ -68,10 +73,13 @@ func (s *Server) loadSettings(ctx context.Context, businessID string) (agentSett
 	var st agentSettingsDTO
 	err := s.pool.QueryRow(ctx, `
 		SELECT tone,discount_cap_percent,working_hours,delivery_policy,canned_replies,follow_up_enabled,
-		       follow_up_delay_hours,follow_up_max_attempts,follow_up_max_per_24h,language,updated_at
+		       follow_up_delay_hours,follow_up_max_attempts,follow_up_max_per_24h,language,
+		       reminder_hours_before,reminder_text,owner_webhook_url,owner_telegram_chat_id,updated_at
 		FROM agent_settings WHERE business_id=$1`, businessID).Scan(
 		&st.Tone, &st.DiscountCapPercent, &st.WorkingHours, &st.DeliveryPolicy, &st.CannedReplies,
-		&st.FollowUpEnabled, &st.FollowUpDelayHours, &st.FollowUpMaxAttempts, &st.FollowUpMaxPer24h, &st.Language, &st.UpdatedAt)
+		&st.FollowUpEnabled, &st.FollowUpDelayHours, &st.FollowUpMaxAttempts, &st.FollowUpMaxPer24h, &st.Language,
+		&st.ReminderHoursBefore, &st.ReminderText, &st.OwnerWebhookURL, &st.OwnerTelegramChatID, &st.UpdatedAt)
+	st.OwnerTelegramLinked = strings.TrimSpace(st.OwnerTelegramChatID) != ""
 	return st, err
 }
 
@@ -195,6 +203,19 @@ func validateSettings(in *agentSettingsDTO) error {
 	if in.Language != "fa" && in.Language != "en" {
 		return errors.New("زبان باید fa یا en باشد")
 	}
+	if in.ReminderHoursBefore < 0 || in.ReminderHoursBefore > 168 {
+		return errors.New("یادآوری نوبت باید بین ۰ (خاموش) تا ۱۶۸ ساعت باشد")
+	}
+	in.ReminderText = strings.TrimSpace(in.ReminderText)
+	if len([]rune(in.ReminderText)) > 500 {
+		return errors.New("متن یادآوری حداکثر ۵۰۰ کاراکتر است")
+	}
+	in.OwnerWebhookURL = strings.TrimSpace(in.OwnerWebhookURL)
+	if in.OwnerWebhookURL != "" {
+		if len(in.OwnerWebhookURL) > 500 || (!strings.HasPrefix(in.OwnerWebhookURL, "https://") && !strings.HasPrefix(in.OwnerWebhookURL, "http://")) {
+			return errors.New("آدرس وبهوک باید با http یا https شروع شود")
+		}
+	}
 	return nil
 }
 
@@ -209,19 +230,24 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
 	}
-	err := s.pool.QueryRow(r.Context(), `
+	_, err := s.pool.Exec(r.Context(), `
 		UPDATE agent_settings SET tone=$2,discount_cap_percent=$3,working_hours=$4::jsonb,delivery_policy=$5,
 		       canned_replies=$6::jsonb,follow_up_enabled=$7,follow_up_delay_hours=$8,follow_up_max_attempts=$9,
-		       follow_up_max_per_24h=$10,language=$11,updated_at=now()
-		WHERE business_id=$1
-		RETURNING updated_at`,
+		       follow_up_max_per_24h=$10,language=$11,reminder_hours_before=$12,reminder_text=$13,owner_webhook_url=$14,updated_at=now()
+		WHERE business_id=$1`,
 		id.BusinessID, in.Tone, in.DiscountCapPercent, string(in.WorkingHours), in.DeliveryPolicy, string(in.CannedReplies),
-		in.FollowUpEnabled, in.FollowUpDelayHours, in.FollowUpMaxAttempts, in.FollowUpMaxPer24h, in.Language).Scan(&in.UpdatedAt)
+		in.FollowUpEnabled, in.FollowUpDelayHours, in.FollowUpMaxAttempts, in.FollowUpMaxPer24h, in.Language,
+		in.ReminderHoursBefore, in.ReminderText, in.OwnerWebhookURL)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal_error", "خطا در ذخیره تنظیمات")
 		return
 	}
-	writeJSON(w, http.StatusOK, in)
+	st, err := s.loadSettings(r.Context(), id.BusinessID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal_error", "خطا در خواندن تنظیمات")
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *Server) handleCreateWebChannel(w http.ResponseWriter, r *http.Request) {

@@ -46,6 +46,7 @@ type Config struct {
 	PaymentTTL            time.Duration
 	OrderSweepInterval    time.Duration
 	PaymentReconcileAfter time.Duration
+	OwnerNotifyPerMinute  int
 }
 
 func Load() (Config, error) {
@@ -86,6 +87,10 @@ func Load() (Config, error) {
 		PaymentTTL:            time.Duration(getInt("PAYMENT_TTL_MINUTES", 30)) * time.Minute,
 		OrderSweepInterval:    getDuration("ORDER_SWEEP_INTERVAL", time.Minute),
 		PaymentReconcileAfter: getDuration("PAYMENT_RECONCILE_AFTER", 10*time.Minute),
+		OwnerNotifyPerMinute:  getInt("OWNER_NOTIFY_MAX_PER_MINUTE", 20),
+	}
+	if c.OwnerNotifyPerMinute <= 0 {
+		c.OwnerNotifyPerMinute = 20
 	}
 	if c.PaymentTTL <= 0 {
 		c.PaymentTTL = 30 * time.Minute

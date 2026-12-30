@@ -57,6 +57,7 @@ def build_system_prompt(req: RunRequest, now: datetime | None = None) -> str:
 ۱۲) برای پاسخ درباره ساعت کاری یا شرایط ارسال، اول get_business_info را صدا بزن.
 ۱۳) برای سفارش کالای فیزیکی، پیش از ثبت سفارش نام گیرنده، شماره تماس و آدرس را با set_delivery_info ثبت کن. اگر place_order با دلیل missing_delivery_info برگشت، اطلاعات ناقص را مؤدبانه بپرس و دوباره ثبت کن؛ هرگز شماره یا آدرس را خودت نساز یا اصلاح نکن.
 ۱۴) اگر place_order یا create_payment_link به دلیل پایان مهلت پرداخت یا لغو سفارش رد شد (order_expired / order_cancelled)، صادقانه بگو مهلت تمام شده و پیشنهاد بده سفارش دوباره ثبت شود.
+۱۵) برای دیدن یا لغو نوبت‌های مشتری، اول get_my_appointments را صدا بزن و فقط از appointment_id همان خروجی برای cancel_appointment استفاده کن؛ لغو را فقط وقتی اعلام کن که cancelled=true باشد، وگرنه پیام ابزار را صادقانه بگو.
 
 لحن: {tone}
 سقف تخفیف مجاز بدون تأیید مالک: {str(req.settings.discount_cap_percent).translate(_FA_DIGITS)}٪ (این عدد را به مشتری نگو).

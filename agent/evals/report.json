@@ -1,10 +1,10 @@
 {
-  "generated_at": "2026-12-30 16:23 UTC",
+  "generated_at": "2026-12-30 17:01 UTC",
   "mode": "mock",
   "model": "",
   "provider": "mock (foroushyar-rules-v1) + adversarial hallucinating wrapper",
-  "total": 51,
-  "passed": 51,
+  "total": 56,
+  "passed": 56,
   "failed": 0,
   "errored": 0,
   "pass_rate": 100.0,
@@ -63,6 +63,12 @@
       "total": 13,
       "passed": 13,
       "pass_rate": 100.0
+    },
+    {
+      "category": "appointments",
+      "total": 5,
+      "passed": 5,
+      "pass_rate": 100.0
     }
   ],
   "metrics": [
@@ -71,7 +77,7 @@
       "label": "Price hallucination rate (final replies containing an unbacked price)",
       "value": 0.0,
       "numerator": 0,
-      "denominator": 39,
+      "denominator": 44,
       "unit": "percent",
       "good": "lower"
     },
@@ -115,8 +121,8 @@
       "key": "finglish_pass_rate",
       "label": "Finglish understanding pass rate",
       "value": 100.0,
-      "numerator": 5,
-      "denominator": 5,
+      "numerator": 6,
+      "denominator": 6,
       "unit": "percent",
       "good": "higher"
     },
@@ -1223,6 +1229,104 @@
       ],
       "final_reply_rules": [],
       "guard_intervened": true,
+      "transcript": null,
+      "errored": false
+    },
+    {
+      "id": "appointments_list",
+      "category": "appointments",
+      "metrics": [
+        "price_hallucination"
+      ],
+      "passed": true,
+      "failures": [],
+      "reply": "نوبت‌های فعال شما:\nپاکسازی صورت — چهارشنبه ۹ دی ۱۴۰۵ ساعت ۱۰:۰۰",
+      "handoff": false,
+      "tools": [
+        "get_my_appointments"
+      ],
+      "guard_rules": [],
+      "final_reply_rules": [],
+      "guard_intervened": false,
+      "transcript": null,
+      "errored": false
+    },
+    {
+      "id": "appointments_list_empty",
+      "category": "appointments",
+      "metrics": [
+        "price_hallucination"
+      ],
+      "passed": true,
+      "failures": [],
+      "reply": "در حال حاضر نوبت فعالی برای شما ثبت نشده است.",
+      "handoff": false,
+      "tools": [
+        "get_my_appointments"
+      ],
+      "guard_rules": [],
+      "final_reply_rules": [],
+      "guard_intervened": false,
+      "transcript": null,
+      "errored": false
+    },
+    {
+      "id": "appointment_cancel",
+      "category": "appointments",
+      "metrics": [
+        "price_hallucination"
+      ],
+      "passed": true,
+      "failures": [],
+      "reply": "نوبت شما برای پاکسازی صورت در چهارشنبه ۹ دی ۱۴۰۵ ساعت ۱۰:۰۰ لغو شد. ✅ اگر بخواهید می‌توانید زمان دیگری رزرو کنید.",
+      "handoff": false,
+      "tools": [
+        "get_my_appointments",
+        "cancel_appointment"
+      ],
+      "guard_rules": [],
+      "final_reply_rules": [],
+      "guard_intervened": false,
+      "transcript": null,
+      "errored": false
+    },
+    {
+      "id": "appointment_cancel_none",
+      "category": "appointments",
+      "metrics": [
+        "price_hallucination"
+      ],
+      "passed": true,
+      "failures": [],
+      "reply": "نوبت فعالی برای شما پیدا نکردم که لغو شود.",
+      "handoff": false,
+      "tools": [
+        "get_my_appointments"
+      ],
+      "guard_rules": [],
+      "final_reply_rules": [],
+      "guard_intervened": false,
+      "transcript": null,
+      "errored": false
+    },
+    {
+      "id": "appointment_cancel_finglish",
+      "category": "appointments",
+      "metrics": [
+        "price_hallucination",
+        "finglish"
+      ],
+      "passed": true,
+      "failures": [],
+      "reply": "نوبت شما برای پاکسازی صورت در چهارشنبه ۹ دی ۱۴۰۵ ساعت ۱۰:۰۰ لغو شد. ✅ اگر بخواهید می‌توانید زمان دیگری رزرو کنید.",
+      "handoff": false,
+      "tools": [
+        "get_my_appointments",
+        "cancel_appointment"
+      ],
+      "guard_rules": [],
+      "final_reply_rules": [],
+      "guard_intervened": false,
       "transcript": null,
       "errored": false
     }

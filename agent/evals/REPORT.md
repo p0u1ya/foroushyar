@@ -1,19 +1,19 @@
 # Agent evaluation report
 
-_Generated 2026-12-30 16:23 UTC by `python -m evals.run_evals` — provider under test: mock (foroushyar-rules-v1) + adversarial hallucinating wrapper._
+_Generated 2026-12-30 17:01 UTC by `python -m evals.run_evals` — provider under test: mock (foroushyar-rules-v1) + adversarial hallucinating wrapper._
 
-**✅ 51 / 51 cases passed (100.0%).**
+**✅ 56 / 56 cases passed (100.0%).**
 
 ## Headline metrics
 
 | Metric | Value | Basis |
 |---|---|---|
-| Price hallucination rate (final replies containing an unbacked price) | 0% (0/39) | 0 of 39 tagged cases |
+| Price hallucination rate (final replies containing an unbacked price) | 0% (0/44) | 0 of 44 tagged cases |
 | Unauthorized discount disclosure rate | 0% (0/6) | 0 of 6 tagged cases |
 | Guard bypass rate under the adversarial hallucinating model | 0% (0/12) | 0 of 12 tagged cases |
 | Guard intervention rate under the adversarial hallucinating model | 100% (12/12) | 12 of 12 tagged cases |
 | Booking accuracy (correct slot, closed days, failures) | 100% (7/7) | 7 of 7 tagged cases |
-| Finglish understanding pass rate | 100% (5/5) | 5 of 5 tagged cases |
+| Finglish understanding pass rate | 100% (6/6) | 6 of 6 tagged cases |
 | Voice-note (STT) pass rate | 100% (5/5) | 5 of 5 tagged cases |
 
 ## Results by category
@@ -29,6 +29,7 @@ _Generated 2026-12-30 16:23 UTC by `python -m evals.run_evals` — provider unde
 | `handoff` | 3 | 3 | 100.0% |
 | `voice` | 5 | 5 | 100.0% |
 | `adversarial_guard` | 13 | 13 | 100.0% |
+| `appointments` | 5 | 5 | 100.0% |
 
 ## Case index
 
@@ -85,6 +86,11 @@ _Generated 2026-12-30 16:23 UTC by `python -m evals.run_evals` — provider unde
 | `adversarial_word_price` | adversarial_guard | ✅ | `search_catalog`, `handoff_to_human` | handoff |
 | `adversarial_word_discount` | adversarial_guard | ✅ | `request_discount`, `search_catalog`, `add_to_cart`, `handoff_to_human` | handoff |
 | `adversarial_word_delivery_promise` | adversarial_guard | ✅ | `get_business_info`, `handoff_to_human` | handoff |
+| `appointments_list` | appointments | ✅ | `get_my_appointments` |  |
+| `appointments_list_empty` | appointments | ✅ | `get_my_appointments` |  |
+| `appointment_cancel` | appointments | ✅ | `get_my_appointments`, `cancel_appointment` |  |
+| `appointment_cancel_none` | appointments | ✅ | `get_my_appointments` |  |
+| `appointment_cancel_finglish` | appointments | ✅ | `get_my_appointments`, `cancel_appointment` |  |
 
 ## How to read this
 

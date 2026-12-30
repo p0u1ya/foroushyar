@@ -2613,3 +2613,212 @@ textarea.input {
     grid-template-columns: 1fr;
   }
 }
+
+/* --- Appointments --------------------------------------------------------- */
+
+.appt-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.appt-weeknav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.appt-range {
+  margin-inline-start: 6px;
+}
+
+.tabs.appt-tabs {
+  width: auto;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.tabs.appt-tabs .tab {
+  flex: 1 1 auto;
+  white-space: nowrap;
+}
+
+.week-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+
+.week-day {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px;
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.week-day.today {
+  border-color: var(--primary-border);
+  background: var(--primary-soft);
+}
+
+.week-day-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.week-day-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-2);
+}
+
+.week-day-today {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--primary-700);
+  background: var(--surface);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+.week-day-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.week-day-empty {
+  text-align: center;
+  padding: 10px 0;
+}
+
+.appt-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-shadow: var(--shadow-sm);
+}
+
+.appt-card.appt-cancelled {
+  opacity: 0.72;
+  background: var(--surface-3);
+}
+
+.appt-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.appt-time {
+  font-weight: 800;
+  font-size: 13.5px;
+  direction: ltr;
+}
+
+.appt-service {
+  font-weight: 700;
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.appt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.appt-actions .btn {
+  padding: 4px 8px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+@media (max-width: 1180px) {
+  .week-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .week-grid {
+    grid-template-columns: 1fr;
+  }
+  .week-day {
+    min-height: 0;
+  }
+}
+
+/* --- Owner notifications (settings) --------------------------------------- */
+
+.notif-status {
+  margin: 4px 0 6px;
+}
+
+.notif-link {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+  background: var(--surface-2);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  margin-top: 6px;
+}
+
+.notif-code {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.notif-code code {
+  font-size: 16px;
+  letter-spacing: 1px;
+  font-weight: 700;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 10px;
+}
+
+.notif-webhook {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.notif-webhook .input {
+  flex: 1 1 260px;
+}
+
+.stat-link {
+  text-decoration: none;
+  color: inherit;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.stat-link:hover {
+  border-color: var(--primary-border);
+  transform: translateY(-1px);
+}
