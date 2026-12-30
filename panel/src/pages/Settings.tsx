@@ -348,6 +348,14 @@ function ChannelsSection({ meta, isOwner, publicBase, onChanged }: { meta: Setti
               ) : null}
             </div>
 
+            <div className="info-row">
+              <span>{t("channel_id")}</span>
+              <span className="key-line">
+                <code dir="ltr">{channel.id}</code>
+                <CopyButton text={channel.id} label={t("copy")} copiedLabel={t("copied")} />
+              </span>
+            </div>
+
             {channel.type === "web" ? (
               <>
                 <div className="info-row">
@@ -387,6 +395,15 @@ function ChannelsSection({ meta, isOwner, publicBase, onChanged }: { meta: Setti
                     )}
                   </span>
                 </div>
+                {!channel.webhook_configured ? (
+                  <div className="info-row">
+                    <span>{t("channel_webhook_path_hint")}</span>
+                    <span className="key-line">
+                      <code dir="ltr">{`/webhooks/telegram/${channel.id}`}</code>
+                      <CopyButton text={`/webhooks/telegram/${channel.id}`} label={t("copy")} copiedLabel={t("copied")} />
+                    </span>
+                  </div>
+                ) : null}
                 {isOwner ? (
                   <div className="channel-actions">
                     <button
