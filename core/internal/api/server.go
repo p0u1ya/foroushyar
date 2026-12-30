@@ -164,6 +164,10 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/discount-requests/{id}/approve", s.requireOwner(s.handleApproveDiscount))
 			r.Post("/discount-requests/{id}/reject", s.requireOwner(s.handleRejectDiscount))
 
+			r.Get("/orders", s.handleListOrders)
+			r.Post("/orders/{id}/cancel", s.requireOwner(s.handleCancelOrder))
+			r.Post("/orders/{id}/fulfill", s.requireOwner(s.handleFulfillOrder))
+
 			r.Get("/agent-runs", s.handleListAgentRuns)
 			r.Get("/agent-runs/{id}", s.handleGetAgentRun)
 			r.Get("/agent-logs", s.handleListAgentLogs)
@@ -185,6 +189,7 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/availability/check", s.toolAvailabilityCheck)
 		r.Post("/appointments", s.toolBookAppointment)
 		r.Post("/discounts/request", s.toolRequestDiscount)
+		r.Post("/delivery-info", s.toolSetDeliveryInfo)
 		r.Post("/handoff", s.toolHandoff)
 	})
 

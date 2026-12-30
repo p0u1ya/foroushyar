@@ -159,10 +159,10 @@ func (s *Server) handleCreateCatalogItem(w http.ResponseWriter, r *http.Request)
 	itemID := uuid.NewString()
 	vec := embedding.VectorLiteral(embedding.Embed(in.embeddingText()))
 	it, err := scanCatalogItem(s.pool.QueryRow(r.Context(), `
-		INSERT INTO catalog_items(id,business_id,kind,name,description,price_toman,stock,duration_minutes,photo_url,active,embedding)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::vector)
+		INSERT INTO catalog_items(id,business_id,kind,name,description,price_toman,stock,duration_minutes,photo_url,active,embedding,requires_shipping)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::vector,$12)
 		RETURNING `+catalogColumns,
-		itemID, id.BusinessID, in.Kind, in.Name, in.Description, in.PriceToman, in.Stock, in.DurationMinutes, in.PhotoURL, active, vec))
+		itemID, id.BusinessID, in.Kind, in.Name, in.Description, in.PriceToman, in.Stock, in.DurationMinutes, in.PhotoURL, active, vec, in.Kind == "product"))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal_error", "خطا در ایجاد آیتم کاتالوگ")
 		return
@@ -192,10 +192,10 @@ func (s *Server) handleUpdateCatalogItem(w http.ResponseWriter, r *http.Request)
 	}
 	vec := embedding.VectorLiteral(embedding.Embed(in.embeddingText()))
 	it, err := scanCatalogItem(s.pool.QueryRow(r.Context(), `
-		UPDATE catalog_items SET kind=$3,name=$4,description=$5,price_toman=$6,stock=$7,duration_minutes=$8,photo_url=$9,active=$10,embedding=$11::vector,updated_at=now()
+		UPDATE catalog_items SET kind=$3,name=$4,description=$5,price_toman=$6,stock=$7,duration_minutes=$8,photo_url=$9,active=$10,embedding=$11::vector,requires_shipping=$12,updated_at=now()
 		WHERE id=$1 AND business_id=$2
 		RETURNING `+catalogColumns,
-		itemID, id.BusinessID, in.Kind, in.Name, in.Description, in.PriceToman, in.Stock, in.DurationMinutes, in.PhotoURL, active, vec))
+		itemID, id.BusinessID, in.Kind, in.Name, in.Description, in.PriceToman, in.Stock, in.DurationMinutes, in.PhotoURL, active, vec, in.Kind == "product"))
 	if err != nil {
 		if dbNotFound(err) {
 			writeErr(w, http.StatusNotFound, "not_found", "آیتم کاتالوگ یافت نشد")
@@ -416,9 +416,9 @@ func (s *Server) handleImportCatalog(w http.ResponseWriter, r *http.Request) {
 		}
 		vec := embedding.VectorLiteral(embedding.Embed(in.embeddingText()))
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO catalog_items(id,business_id,kind,name,description,price_toman,stock,duration_minutes,photo_url,active,embedding)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::vector)`,
-			uuid.NewString(), id.BusinessID, in.Kind, in.Name, in.Description, in.PriceToman, in.Stock, in.DurationMinutes, in.PhotoURL, active, vec); err != nil {
+			INSERT INTO catalog_items(id,business_id,kind,name,description,price_toman,stock,duration_minutes,photo_url,active,embedding,requires_shipping)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::vector,$12)`,
+			uuid.NewString(), id.BusinessID, in.Kind, in.Name, in.Description, in.PriceToman, in.Stock, in.DurationMinutes, in.PhotoURL, active, vec, in.Kind == "product"); err != nil {
 			failed++
 			errs = append(errs, importRowError{Row: rowNum, Message: "خطا در ذخیره ردیف"})
 			continue

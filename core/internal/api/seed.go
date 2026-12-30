@@ -94,9 +94,9 @@ func (s *Server) SeedDemo(ctx context.Context) error {
 			duration = it.duration
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO catalog_items(id,business_id,kind,name,description,price_toman,stock,duration_minutes,photo_url,active,embedding)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,'',$9,$10::vector)`,
-			id, businessID, it.kind, it.name, it.desc, it.price, stock, duration, true, vec); err != nil {
+			INSERT INTO catalog_items(id,business_id,kind,name,description,price_toman,stock,duration_minutes,photo_url,active,embedding,requires_shipping)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,'',$9,$10::vector,$11)`,
+			id, businessID, it.kind, it.name, it.desc, it.price, stock, duration, true, vec, it.kind == "product"); err != nil {
 			return err
 		}
 	}

@@ -225,7 +225,12 @@ func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request) {
 	runRows.Close()
 
 	cart, _ := s.buildCartView(r.Context(), s.pool, id.BusinessID, convID)
-	writeJSON(w, http.StatusOK, map[string]any{"conversation": item, "messages": messages, "discount_requests": discounts, "runs": runs, "cart": cart})
+	orders, err := s.listOrders(r.Context(), id.BusinessID, orderFilter{ConversationID: convID, Limit: 20})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal_error", "خطا در دریافت سفارش‌ها")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"conversation": item, "messages": messages, "discount_requests": discounts, "runs": runs, "cart": cart, "orders": orders})
 }
 
 func (s *Server) sendToChannel(ctx context.Context, channelType, encCreds, externalID, text string) (string, error) {

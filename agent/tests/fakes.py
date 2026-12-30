@@ -1,6 +1,7 @@
 """In-memory doubles for the Go core's tool API and the LLM provider."""
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.providers import LLMResponse, ToolCall
@@ -71,6 +72,7 @@ class FakeCore:
         self.discount: dict[str, Any] | None = None
         self.orders: dict[str, dict[str, Any]] = {}
         self.appointments: list[dict[str, Any]] = []
+        self.delivery: dict[str, str] = {"recipient_name": "", "phone": "", "city": "", "address": ""}
 
     # -- helpers -----------------------------------------------------------
     def _ok(self, data: dict[str, Any]) -> dict[str, Any]:
@@ -216,9 +218,30 @@ class FakeCore:
         self.cart = [l for l in self.cart if l["item_id"] != item_id]
         return self._ok({"removed": len(self.cart) != before, "cart": self._cart_view()})
 
+    def _tool_set_delivery_info(self, args: dict[str, Any]) -> dict[str, Any]:
+        name = str(args.get("recipient_name") or "").strip()
+        phone = str(args.get("phone") or "").strip()
+        city = str(args.get("city") or "").strip()
+        address = str(args.get("address") or "").strip()
+        if len(name) < 2:
+            return self._ok({"saved": False, "reason": "invalid_name", "message": "نام گیرنده را کامل‌تر بفرمایید."})
+        if not re.fullmatch(r"09\d{9}", phone):
+            return self._ok({"saved": False, "reason": "invalid_phone", "message": "شماره تماس معتبر نیست؛ لطفاً شماره موبایل ۱۱ رقمی که با ۰۹ شروع می‌شود بفرستید."})
+        if len(address) < 5:
+            return self._ok({"saved": False, "reason": "invalid_address", "message": "آدرس ارسال را کامل‌تر بفرمایید (شهر، خیابان و پلاک)."})
+        self.delivery = {"recipient_name": name, "phone": phone, "city": city, "address": address}
+        return self._ok({"saved": True, "delivery": dict(self.delivery), "message": "اطلاعات ارسال ثبت شد."})
+
     def _tool_place_order(self, _args: dict[str, Any]) -> dict[str, Any]:
         if not self.cart:
             return self._ok({"placed": False, "reason": "empty_cart", "message": "سبد خرید خالی است."})
+        needs_shipping = any((self._item(line["item_id"]) or {}).get("kind") == "product" for line in self.cart)
+        missing = [k for k in ("recipient_name", "phone", "address") if not self.delivery.get(k)]
+        if needs_shipping and missing:
+            return self._ok({
+                "placed": False, "reason": "missing_delivery_info", "missing": missing,
+                "message": "برای ارسال سفارش، نام گیرنده، شماره تماس و آدرس لازم است.",
+            })
         view = self._cart_view()
         order_id = f"ord_{1000 + len(self.orders) + 1}"
         order = {
@@ -232,6 +255,10 @@ class FakeCore:
             "discount_percent": view["discount_percent"],
             "total_toman": view["total_toman"],
             "total_label": view["total_label"],
+            "recipient_name": self.delivery.get("recipient_name", ""),
+            "recipient_phone": self.delivery.get("phone", ""),
+            "shipping_city": self.delivery.get("city", ""),
+            "shipping_address": self.delivery.get("address", ""),
         }
         self.orders[order_id] = order
         self.cart = []

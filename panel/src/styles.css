@@ -2464,3 +2464,152 @@ textarea.input {
     grid-template-columns: 110px 1fr 32px;
   }
 }
+
+/* --- Orders --------------------------------------------------------------- */
+
+.tabs.orders-tabs {
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.tabs.orders-tabs .tab {
+  flex: 1 1 auto;
+  white-space: nowrap;
+}
+
+.orders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.order-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.order-card.flagged {
+  border-color: var(--red-border);
+  background: linear-gradient(0deg, var(--red-soft), var(--red-soft)) padding-box, var(--surface);
+}
+
+.order-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.order-id {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.order-id code {
+  font-size: 12.5px;
+  background: var(--surface-3);
+  border-radius: 6px;
+  padding: 2px 7px;
+}
+
+.order-total {
+  margin-inline-start: auto;
+  font-weight: 800;
+  font-size: 15px;
+}
+
+.order-flag {
+  background: var(--red-soft);
+  color: var(--red);
+  border: 1px solid var(--red-border);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  font-size: 12.5px;
+  line-height: 1.9;
+}
+
+.order-body {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+
+.order-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.order-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.order-items li {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px dashed var(--border);
+  padding-bottom: 6px;
+}
+
+.order-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+}
+
+.order-meta > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.order-meta > div > span:first-child {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.order-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.order-mini-list {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.order-mini-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+@media (max-width: 760px) {
+  .order-body {
+    grid-template-columns: 1fr;
+  }
+}

@@ -105,6 +105,17 @@ TOOL_SPECS: list[dict[str, Any]] = [
         ["percent", "reason"],
     ),
     _fn(
+        "set_delivery_info",
+        "Save the recipient name, mobile phone and shipping address for the conversation's physical-goods order. Call this before place_order when the customer gives delivery details, or after place_order returns reason=missing_delivery_info. If it returns saved=false, ask the customer again for the missing or invalid field; never invent or correct a phone number or address yourself.",
+        {
+            "recipient_name": {"type": "string", "description": "Full name of the person receiving the order."},
+            "phone": {"type": "string", "description": "Iranian mobile number as given by the customer (09xxxxxxxxx, Persian digits or +98 accepted)."},
+            "city": {"type": "string", "description": "City, if the customer mentioned one."},
+            "address": {"type": "string", "description": "Full street address including city, street and house number as given by the customer."},
+        },
+        ["recipient_name", "phone", "address"],
+    ),
+    _fn(
         "handoff_to_human",
         "Hand the conversation to a human operator, setting the conversation to human mode so the bot stops replying. Provide a complete Persian summary: customer intent, products/services discussed, quantities, budget/discount, and the next action needed.",
         {
@@ -130,6 +141,7 @@ TOOL_ROUTES: dict[str, tuple[str, str]] = {
     "check_availability": ("POST", "/availability/check"),
     "book_appointment": ("POST", "/appointments"),
     "request_discount": ("POST", "/discounts/request"),
+    "set_delivery_info": ("POST", "/delivery-info"),
     "handoff_to_human": ("POST", "/handoff"),
 }
 
@@ -145,6 +157,7 @@ ALLOWED_ARGS: dict[str, set[str]] = {
     "check_availability": {"service_id", "date"},
     "book_appointment": {"service_id", "start_iso"},
     "request_discount": {"percent", "reason"},
+    "set_delivery_info": {"recipient_name", "phone", "city", "address"},
     "handoff_to_human": {"reason", "summary"},
 }
 
@@ -156,6 +169,7 @@ REQUIRED_ARGS: dict[str, set[str]] = {
     "check_availability": {"service_id"},
     "book_appointment": {"service_id", "start_iso"},
     "request_discount": {"percent", "reason"},
+    "set_delivery_info": {"recipient_name", "phone", "address"},
     "handoff_to_human": {"reason", "summary"},
 }
 

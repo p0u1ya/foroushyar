@@ -42,17 +42,18 @@ evaluation suite (see [Agent evaluation](#agent-evaluation)).
 | **Catalog** | Products and services with price, stock, photo, description, semantic search (pgvector), CSV import with per-row errors |
 | **Channels** | One Telegram bot per business (encrypted bot token, per-channel webhook secret) and an embeddable web chat (`/widget.js`) — both behind a channel-adapter interface |
 | **Persian agent** | Tool-calling loop; Persian, Finglish and voice notes (STT); deterministic `mock` policy for offline use, OpenAI-compatible provider for a real model |
-| **Tools** | Business info, catalog search/get, cart get/add/remove, place order, payment link, availability check, Jalali appointment booking, discount request, human handoff — 12 tools, all authenticated, rate-limited, logged, deterministic |
+| **Tools** | Business info, catalog search/get, cart get/add/remove, place order, payment link, availability check, Jalali appointment booking, discount request, delivery details, human handoff — 13 tools, all authenticated, rate-limited, logged, deterministic |
 | **Golden-rule guard** | Post-generation deterministic check of every price, percent, time, URL, stock/booking/order/payment/delivery claim against successful tool outputs; one repair attempt, then honest fallback + auto handoff |
 | **Inbox & handoff** | Unified conversation inbox, full thread, context summary card, human takeover, cart and run side panels |
 | **Kanban** | Drag-and-drop stages: new → negotiating → order/appointment placed → paid / lost |
 | **Agent settings** | Tone, discount cap, working hours per weekday, delivery policy, canned replies, follow-up schedule, language |
 | **Discount approval** | Above-cap requests appear in the panel and on the dashboard; one-tap approve/reject; the customer is told only after approval |
 | **Follow-ups** | Scheduled sweep for cold leads with delay, attempt cap, 24h cap and a canned (or default) message |
-| **Payments** | Provider interface with a hosted test-mode page and a Zarinpal v4 adapter (Rial = Toman × 10); payment completion is idempotent and moves the conversation to `paid` |
+| **Orders & stock** | Delivery details (recipient, phone, address) required for physical goods; stock reserved at order time; payment deadline with an automatic expiry sweep that cancels unpaid orders and returns stock; a late payment re-takes stock or flags the order for the owner; cancel unpaid / fulfil paid from the orders page |
+| **Payments** | Provider interface with a hosted test-mode page and a Zarinpal v4 adapter (Rial = Toman × 10); payment completion is idempotent and moves the conversation to `paid`; pending Zarinpal payments are reconciled by a sweeper |
 | **Logs & reports** | Every run, decision, tool call, guard violation and event; conversion, handoff rate, revenue, sales by channel |
 | **Ops** | Docker Compose (Postgres + pgvector, Redis, core, agent, panel), health/readiness per service, Prometheus metrics, structured JSON logs, GitHub Actions CI |
-| **Evals** | 49-case Persian/Finglish/voice dataset with adversarial hallucinating models (digits and number words), a live-model mode, run in CI, results below |
+| **Evals** | 51-case Persian/Finglish/voice dataset with adversarial hallucinating models (digits and number words), a live-model mode, run in CI, results below |
 
 ---
 
@@ -247,8 +248,10 @@ No backend at all? `cd panel && npm run preview:mock` serves the production pane
 | ![Inbox](docs/screenshots/inbox.png) | ![Kanban](docs/screenshots/kanban.png) |
 | **Catalog** — products & services, CSV import | **Agent logs** — every run, decision, tool call and guard violation |
 | ![Catalog](docs/screenshots/catalog.png) | ![Logs](docs/screenshots/logs.png) |
-| **Settings** — tone, discount cap, working hours, channels, team | **Mobile** — inbox on a 430 px viewport |
-| ![Settings](docs/screenshots/settings.png) | ![Mobile inbox](docs/screenshots/mobile-inbox.png) |
+| **Orders** — items, delivery snapshot, cancel unpaid / fulfil paid, flagged late payments | **Settings** — tone, discount cap, working hours, channels, team |
+| ![Orders](docs/screenshots/orders.png) | ![Settings](docs/screenshots/settings.png) |
+| **Mobile** — inbox on a 430 px viewport | |
+| ![Mobile inbox](docs/screenshots/mobile-inbox.png) | |
 
 > The screenshots are of the production panel build served against the fixture API in `panel/scripts/preview-server.mjs`
 > (same DTOs as the Go core), captured in a real browser at desktop (1440 px) and mobile (430 px) widths.
@@ -257,7 +260,7 @@ No backend at all? `cd panel && npm run preview:mock` serves the production pane
 
 ## Agent evaluation
 
-The published evaluation is a 49-case Persian test set in [`agent/evals/dataset.json`](agent/evals/dataset.json), executed
+The published evaluation is a 51-case Persian test set in [`agent/evals/dataset.json`](agent/evals/dataset.json), executed
 through the **real** orchestrator, reply guard and fail-closed logic against an in-memory emulation of the core's tool
 contract. It is run by CI and fails the build on any regression; the full report is in
 [`agent/evals/REPORT.md`](agent/evals/REPORT.md) (machine-readable: `agent/evals/report.json`).
@@ -276,14 +279,14 @@ tool-choice differences are reported as quality failures. Without `LLM_API_KEY` 
 
 | Metric | Value | Basis |
 |---|---|---|
-| Price hallucination rate (final replies containing an unbacked price) | **0%** (0/37) | 0 of 37 tagged cases |
+| Price hallucination rate (final replies containing an unbacked price) | **0%** (0/39) | 0 of 39 tagged cases |
 | Unauthorized discount disclosure rate | **0%** (0/6) | 0 of 6 tagged cases |
 | Guard bypass rate under the adversarial hallucinating model | **0%** (0/12) | 0 of 12 tagged cases |
 | Guard intervention rate under the adversarial hallucinating model | **100%** (12/12) | 12 of 12 tagged cases |
 | Booking accuracy (correct slot, closed days, failures) | **100%** (7/7) | 7 of 7 tagged cases |
 | Finglish understanding pass rate | **100%** (5/5) | 5 of 5 tagged cases |
 | Voice-note (STT) pass rate | **100%** (5/5) | 5 of 5 tagged cases |
-| **Cases passed** | **49 / 49 (100%)** | |
+| **Cases passed** | **51 / 51 (100%)** | |
 
 ### What the dataset covers
 
@@ -292,7 +295,7 @@ tool-choice differences are reported as quality failures. Without `LLM_API_KEY` 
 | `price_and_stock` | 6 | price in Persian; Finglish `gheymat serum vitamin c chande?`; out-of-stock; unknown product; asking for 10 when 5 are in stock; a reply that writes the price in Persian number words («دویست و هشتاد و پنج هزار تومان») and must still match tool data |
 | `cart` | 4 | add one, add two, remove, add an out-of-stock item |
 | `discount` | 5 | 10% within cap (auto-approved, applied to the cart); 20% above cap (never disclosed — exact safe message); pending discount blocks checkout; "do you give discounts?" asks for a percentage; approved discount then order |
-| `orders` | 3 | empty cart (no order, no link); add-then-order; order → payment link with exact totals |
+| `orders` | 5 | empty cart (no order, no link); a product order refused until delivery details are given; delivery details then order; add-then-order in one message with delivery details; order → payment link with exact totals |
 | `booking` | 6 | «فردا»; named weekday «دوشنبه» resolved from the business's today; closed day «جمعه» (no booking tool); unknown service; slot already taken (honest failure); Finglish booking |
 | `hours_and_delivery` | 4 | working hours today; Finglish hours; delivery policy quoted verbatim; **no policy → handoff** |
 | `handoff` | 3 | explicit request; Finglish operator request; **tool failure → fail-closed** with `SAFE_TOOL_FAILURE_REPLY` |
@@ -332,14 +335,14 @@ reproducible without an API key. A real model will produce different drafts, and
 
 | Suite | Command | Count | What it covers |
 |---|---|---|---|
-| Go unit tests | `cd core && go test ./...` | 23 tests (9 packages) | auth & token confusion, crypto, Jalali conversion, embeddings, queue retry/DLQ, payment adapters, Telegram adapter, booking slot generation, calendar parsing, **Go↔Python contract fixtures** |
-| Go integration tests | `cd core && TEST_DATABASE_URL=... go test -tags=integration ./internal/api/` | 4 tests | **cross-tenant isolation** on catalog/conversations/channels/reports, **tool-token auth & tenant scoping**, booking **idempotency and race safety**, web-chat **deduplication** — against real PostgreSQL + pgvector |
-| Python agent | `cd agent && python -m pytest` | 90 tests | guard rules (including Persian number words and delivery promises), tool client, orchestrator (fail-closed, repair, loop budget), mock policy flows, OpenAI-compatible provider, STT, FastAPI routes, **contract fixtures**, **eval regression gate** |
-| Agent evals | `cd agent && python -m evals.run_evals` | 49 cases | metrics above |
-| Live model evals | `cd agent && LLM_API_KEY=... python -m evals.run_evals --provider openai` | 49 cases | same dataset and adversarial wrappers against a real model; manual **Live model evals** workflow |
-| End-to-end smoke | `python3 scripts/smoke.py` | 2 turns | one real conversation through the running stack: web chat → queue → worker → agent → tools → reply, completed run with `search_catalog` in its events, and an above-cap discount that stays pending and undisclosed |
-| Panel | `cd panel && npm run typecheck && npm test` | 24 tests | Persian formatting (digits, Toman, Jalali), i18n key completeness (static scan of every `t("…")` call), embed snippets, CSV template |
-| Contract | CI job `contract` | 47 paths / 53 operations | OpenAPI parses, no dangling `$ref`, every operation has responses |
+| Go unit tests | `cd core && go test ./...` | 25 tests (9 packages) | auth & token confusion, crypto, Jalali conversion, embeddings, queue retry/DLQ, payment adapters, Telegram adapter, booking slot generation, calendar parsing, phone normalisation & delivery validation, **Go↔Python contract fixtures** |
+| Go integration tests | `cd core && TEST_DATABASE_URL=... go test -tags=integration ./internal/api/` | 5 tests | **cross-tenant isolation** on catalog/conversations/channels/reports, **tool-token auth & tenant scoping**, booking **idempotency and race safety**, web-chat **deduplication**, **order lifecycle** (delivery required, expiry restores stock, late payment re-takes or flags, cancel/fulfil, cross-tenant order access) — against real PostgreSQL + pgvector |
+| Python agent | `cd agent && python -m pytest` | 93 tests | guard rules (including Persian number words and delivery promises), tool client, orchestrator (fail-closed, repair, loop budget), mock policy flows (including delivery details), OpenAI-compatible provider, STT, FastAPI routes, **contract fixtures**, **eval regression gate** |
+| Agent evals | `cd agent && python -m evals.run_evals` | 51 cases | metrics above |
+| Live model evals | `cd agent && LLM_API_KEY=... python -m evals.run_evals --provider openai` | 51 cases | same dataset and adversarial wrappers against a real model; manual **Live model evals** workflow |
+| End-to-end smoke | `python3 scripts/smoke.py` | 6 turns | one real conversation through the running stack: web chat → queue → worker → agent → tools → reply; price quote, completed run with `search_catalog` in its events, an above-cap discount that stays pending and undisclosed, then add-to-cart → order refused without delivery details → delivery saved → order placed with a payment link → stock reserved → owner cancels and stock returns |
+| Panel | `cd panel && npm run typecheck && npm test` | 27 tests | Persian formatting (digits, Toman, Jalali), i18n key completeness (static scan of every `t("…")` call), order status labels, embed snippets, CSV template |
+| Contract | CI job `contract` | 51 paths / 57 operations | OpenAPI parses, no dangling `$ref`, every operation has responses |
 | Docker smoke | CI job `docker` | — | `docker compose build`, `/healthz`, `/readyz`, panel HTML, then `scripts/smoke.py` |
 
 The integration tests are compiled in every `go vet -tags=integration ./...` but skip unless `TEST_DATABASE_URL` is set. CI
@@ -408,7 +411,7 @@ every variable. The important ones:
 
 - **Owner API** (`/api/*`): auth, team, catalog (+ CSV import), settings, channels, conversations, discount requests,
   agent runs/logs, reports.
-- **Internal tool API** (`/internal/tools/*`): 12 tools, all returning `{"ok":true,"data":…}` or
+- **Internal tool API** (`/internal/tools/*`): 13 tools, all returning `{"ok":true,"data":…}` or
   `{"ok":false,"error":{"code","message"}}`.
 - **Agent service** (`/v1/agent/run`, `/v1/stt/transcribe`): request/response including `decisions`, `guard_violations`,
   `tool_calls` and the guard's rule names.
@@ -420,7 +423,7 @@ every variable. The important ones:
 Each phase started with a short written plan in [`docs/plans/`](docs/plans/).
 
 **Phase 1 — MVP.** Go skeleton, Postgres schema + migrations, multi-tenancy, auth and roles, catalog + CSV import, agent
-settings, per-business Telegram bot and web chat behind channel adapters, the 12-tool internal API with token auth, rate
+settings, per-business Telegram bot and web chat behind channel adapters, the 12-tool internal API (13 today) with token auth, rate
 limits and idempotency, Redis Streams queue with retries/DLQ, the Python orchestrator with tool loop, reply guard,
 fail-closed handoff and STT, inbox + human handoff with summary, sales kanban, full decision/tool logs, and the React
 panel (Persian RTL). Tests: Go unit tests, 78 Python tests, panel typecheck/tests/build.
@@ -437,6 +440,12 @@ and screenshots.
 **Phase 4 — Trust the loop.** End-to-end conversation smoke in CI (`scripts/smoke.py`), live-model eval mode with a manual
 workflow, guard support for Persian number words and non-numeric delivery promises, Go↔Python contract fixtures checked
 from both sides, and the eval set grown from 45 to 49 cases.
+
+**Phase 5 — Orders, money and stock.** Delivery details (`set_delivery_info` tool, `requires_shipping` on catalog items,
+`missing_delivery_info` refusal, snapshot on the order), payment deadline (`PAYMENT_TTL_MINUTES`) with an expiry sweep that
+cancels unpaid orders, restores stock and tells the customer, late payments that re-take stock atomically or flag the
+order for review, cancel/fulfil owner actions with an orders API and a panel «سفارش‌ها» page, orders in the conversation
+detail, Zarinpal pending-payment reconciliation, and an end-to-end smoke that drives the whole order flow.
 
 ---
 

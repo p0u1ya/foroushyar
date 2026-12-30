@@ -21,63 +21,128 @@ var (
 )
 
 // completePayment finalizes a verified payment exactly once and moves the
-// order and conversation to paid in a single transaction.
-func (s *Server) completePayment(ctx context.Context, paymentID, token, reference string) (orderID string, already bool, err error) {
+// order and conversation to paid in a single transaction. A payment that
+// arrives after the order expired is accepted only when the stock can be
+// re-taken atomically; otherwise the money is recorded, the order stays
+// cancelled and is flagged for the owner to review.
+func (s *Server) completePayment(ctx context.Context, paymentID, token, reference string) (orderID string, already bool, needsReview bool, err error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	defer tx.Rollback(ctx)
 	var businessID, status, storedToken string
 	err = tx.QueryRow(ctx, `SELECT business_id,order_id,status,payment_token FROM payments WHERE id=$1 FOR UPDATE`, paymentID).
 		Scan(&businessID, &orderID, &status, &storedToken)
 	if dbNotFound(err) {
-		return "", false, errNotFound
+		return "", false, false, errNotFound
 	}
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	if !auth.SafeEqual(storedToken, token) {
-		return "", false, errInvalidPaymentToken
+		return "", false, false, errInvalidPaymentToken
 	}
 	if status == "paid" {
-		return orderID, true, nil
+		return orderID, true, false, nil
 	}
-	if status != "pending" {
-		return "", false, errPaymentNotPayable
+	if status != "pending" && status != "cancelled" {
+		return "", false, false, errPaymentNotPayable
 	}
 	now := s.now()
+
+	var orderStatus, convID string
+	err = tx.QueryRow(ctx, `SELECT status, conversation_id FROM orders WHERE id=$1 AND business_id=$2 FOR UPDATE`, orderID, businessID).Scan(&orderStatus, &convID)
+	if dbNotFound(err) {
+		return "", false, false, errNotFound
+	}
+	if err != nil {
+		return "", false, false, err
+	}
+	late := orderStatus == "cancelled"
+	if status == "cancelled" && !late {
+		return "", false, false, errPaymentNotPayable
+	}
+
+	switch orderStatus {
+	case "paid", "fulfilled":
+		// Another payment already settled this order; record this one and stop.
+		if _, err := tx.Exec(ctx, `UPDATE payments SET status='paid', paid_at=$2, reference=$3 WHERE id=$1`, paymentID, now, reference); err != nil {
+			return "", false, false, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return "", false, false, err
+		}
+		return orderID, true, false, nil
+	case "pending_payment":
+		// Normal path: stock is still held for this order.
+	case "cancelled":
+		// Late payment: the expiry sweep already returned the stock. Try to
+		// take it again inside a savepoint, all-or-nothing.
+		sp, err := tx.Begin(ctx)
+		if err != nil {
+			return "", false, false, err
+		}
+		ok, err := retakeOrderStock(ctx, sp, businessID, orderID)
+		if err != nil {
+			_ = sp.Rollback(ctx)
+			return "", false, false, err
+		}
+		if ok {
+			if err := sp.Commit(ctx); err != nil {
+				return "", false, false, err
+			}
+		} else {
+			_ = sp.Rollback(ctx)
+			needsReview = true
+		}
+	default:
+		return "", false, false, errPaymentNotPayable
+	}
+
 	if _, err := tx.Exec(ctx, `UPDATE payments SET status='paid', paid_at=$2, reference=$3 WHERE id=$1`, paymentID, now, reference); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE orders SET status='paid', paid_at=COALESCE(paid_at,$2) WHERE id=$1 AND business_id=$3 AND status IN ('pending_payment','paid')`, orderID, now, businessID); err != nil {
-		return "", false, err
+
+	if needsReview {
+		// Money arrived after expiry and the goods are gone: keep the order
+		// cancelled, flag it for the owner, tell the customer honestly.
+		if _, err := tx.Exec(ctx, `UPDATE orders SET flagged_for_review=true, review_reason='paid_after_expiry_out_of_stock' WHERE id=$1 AND business_id=$2`, orderID, businessID); err != nil {
+			return "", false, false, err
+		}
+		reviewMsg := "پرداخت شما دریافت شد، اما موجودی یکی از اقلام سفارش تمام شده است. همکاران ما برای هماهنگی یا بازگشت وجه با شما تماس می‌گیرند."
+		if _, err := tx.Exec(ctx, insertOutboundMessageSQL, uuid.NewString(), businessID, convID, reviewMsg, "payment_review:"+orderID); err != nil {
+			return "", false, false, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return "", false, false, err
+		}
+		s.logEvent(ctx, businessID, convID, "", "payment_needs_review", "", map[string]any{"payment_id": paymentID, "order_id": orderID, "reference": reference})
+		s.metrics.payments.WithLabelValues(s.pay.Name(), "needs_review").Inc()
+		s.deliverByIdem(ctx, businessID, "payment_review:"+orderID)
+		return orderID, false, true, nil
 	}
-	var convID string
-	if err := tx.QueryRow(ctx, `SELECT conversation_id FROM orders WHERE id=$1 AND business_id=$2`, orderID, businessID).Scan(&convID); err != nil {
-		return "", false, err
+
+	if _, err := tx.Exec(ctx, `UPDATE orders SET status='paid', paid_at=COALESCE(paid_at,$2), cancelled_at=NULL, flagged_for_review=false, review_reason='' WHERE id=$1 AND business_id=$3 AND status IN ('pending_payment','paid','cancelled')`, orderID, now, businessID); err != nil {
+		return "", false, false, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE conversations SET stage='paid', last_message_at=now() WHERE id=$1 AND business_id=$2`, convID, businessID); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	confirmation := "پرداخت شما با موفقیت تأیید شد ✅ سفارش شما نهایی شد و به‌زودی برای هماهنگی ارسال با شما تماس می‌گیریم."
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO messages(id,business_id,conversation_id,direction,sender,content,kind,idempotency_key,delivery_status)
-		VALUES($1,$2,$3,'outbound','agent',$4,'text',$5,'pending')
-		ON CONFLICT (business_id,idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING`,
-		uuid.NewString(), businessID, convID, confirmation, "payment_paid:"+orderID); err != nil {
-		return "", false, err
+	if _, err := tx.Exec(ctx, insertOutboundMessageSQL, uuid.NewString(), businessID, convID, confirmation, "payment_paid:"+orderID); err != nil {
+		return "", false, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	s.logEvent(ctx, businessID, convID, "", "payment_paid", "", map[string]any{"payment_id": paymentID, "order_id": orderID, "reference": reference})
-	s.metrics.payments.WithLabelValues(s.pay.Name(), "paid").Inc()
-	var msgID string
-	if err := s.pool.QueryRow(ctx, `SELECT id FROM messages WHERE business_id=$1 AND idempotency_key=$2`, businessID, "payment_paid:"+orderID).Scan(&msgID); err == nil {
-		_ = s.deliverStoredMessage(ctx, businessID, msgID)
+	if late {
+		s.logEvent(ctx, businessID, convID, "", "order_reopened", "", map[string]any{"order_id": orderID})
 	}
-	return orderID, false, nil
+	s.metrics.payments.WithLabelValues(s.pay.Name(), "paid").Inc()
+	s.deliverByIdem(ctx, businessID, "payment_paid:"+orderID)
+	return orderID, false, false, nil
 }
 
 func (s *Server) handleTestPaymentComplete(w http.ResponseWriter, r *http.Request) {
@@ -108,7 +173,7 @@ func (s *Server) handleTestPaymentComplete(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusForbidden, "not_test_payment", "این پرداخت آزمایشی نیست")
 		return
 	}
-	orderID, already, err := s.completePayment(r.Context(), paymentID, req.Token, "TEST-"+paymentID[:8])
+	orderID, already, needsReview, err := s.completePayment(r.Context(), paymentID, req.Token, "TEST-"+paymentID[:8])
 	if err != nil {
 		switch {
 		case errors.Is(err, errInvalidPaymentToken):
@@ -122,7 +187,11 @@ func (s *Server) handleTestPaymentComplete(w http.ResponseWriter, r *http.Reques
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"paid": true, "order_id": orderID, "already_paid": already, "message": "پرداخت با موفقیت انجام شد."})
+	message := "پرداخت با موفقیت انجام شد."
+	if needsReview {
+		message = "پرداخت دریافت شد، اما سفارش به دلیل اتمام موجودی نیاز به بررسی فروشنده دارد."
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"paid": true, "order_id": orderID, "already_paid": already, "needs_review": needsReview, "message": message})
 }
 
 func (s *Server) handleZarinpalCallback(w http.ResponseWriter, r *http.Request) {
@@ -157,9 +226,14 @@ func (s *Server) handleZarinpalCallback(w http.ResponseWriter, r *http.Request) 
 		s.renderPaymentResult(w, http.StatusOK, false, "تأیید پرداخت ناموفق بود. اگر مبلغی کسر شده، طی ۷۲ ساعت به حساب شما بازمی‌گردد.")
 		return
 	}
-	if _, _, err := s.completePayment(r.Context(), paymentID, token, vr.Reference); err != nil {
+	_, _, needsReview, err := s.completePayment(r.Context(), paymentID, token, vr.Reference)
+	if err != nil {
 		s.log.Error("complete payment failed", "error", err.Error(), "payment_id", paymentID)
 		s.renderPaymentResult(w, http.StatusInternalServerError, false, "خطا در ثبت پرداخت. با پشتیبانی تماس بگیرید.")
+		return
+	}
+	if needsReview {
+		s.renderPaymentResult(w, http.StatusOK, true, "پرداخت شما دریافت شد، اما موجودی سفارش تکمیل نشد و همکاران ما برای هماهنگی یا بازگشت وجه با شما تماس می‌گیرند.")
 		return
 	}
 	s.renderPaymentResult(w, http.StatusOK, true, "پرداخت شما با موفقیت تأیید شد. از خرید شما سپاسگزاریم.")

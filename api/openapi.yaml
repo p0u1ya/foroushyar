@@ -33,6 +33,7 @@ tags:
   - name: channels
   - name: inbox
   - name: discounts
+  - name: orders
   - name: agent-logs
   - name: reports
   - name: public
@@ -524,6 +525,80 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
 
+  # ------------------------------------------------------------------ orders
+  /api/orders:
+    get:
+      tags: [orders]
+      summary: List orders of the current business
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending_payment, paid, fulfilled, cancelled] } }
+        - { name: flagged, in: query, schema: { type: string, enum: ["true"] }, description: "Only orders flagged for manual review" }
+        - { name: conversation_id, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 100 } }
+      responses:
+        "200":
+          description: Orders (newest first) with items and delivery snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [orders]
+                properties:
+                  orders:
+                    type: array
+                    items: { $ref: "#/components/schemas/Order" }
+                  count: { type: integer }
+  /api/orders/{id}/cancel:
+    post:
+      tags: [orders]
+      summary: Cancel an unpaid order and return its stock (owner only)
+      description: |
+        Only pending_payment orders can be cancelled. Stock of product lines is
+        returned to the catalog, pending payments are cancelled and the customer is
+        told in the conversation. Paid or fulfilled orders answer 409.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Cancelled order
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  order: { $ref: "#/components/schemas/Order" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "paid_order_cannot_be_cancelled, already_cancelled or invalid_state"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/orders/{id}/fulfill:
+    post:
+      tags: [orders]
+      summary: Mark a paid order as fulfilled (owner only)
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Fulfilled order
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  order: { $ref: "#/components/schemas/Order" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "invalid_state — only paid orders can be fulfilled"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
   # -------------------------------------------------------------- agent logs
   /api/agent-runs:
     get:
@@ -721,6 +796,7 @@ paths:
                   paid: { type: boolean }
                   order_id: { type: string }
                   already_paid: { type: boolean }
+                  needs_review: { type: boolean, description: "True when the payment arrived after expiry and the stock could not be re-taken" }
                   message: { type: string }
         "400": { $ref: "#/components/responses/BadRequest" }
   /api/payments/zarinpal/callback:
@@ -972,6 +1048,52 @@ paths:
                 properties:
                   ok: { type: boolean }
                   data: { $ref: "#/components/schemas/ToolDiscount" }
+        "401": { $ref: "#/components/responses/ToolError" }
+  /internal/tools/delivery-info:
+    post:
+      tags: [tools]
+      summary: Save the delivery details (recipient, phone, city, address) on the conversation draft
+      description: |
+        Validation problems come back as ok=true with saved=false and a reason
+        (invalid_name, invalid_phone, invalid_address) so the agent can ask the
+        customer again instead of escalating. Phones accept Persian digits, spaces,
+        dashes and +98 / 0098 / 98 prefixes and are stored as 09xxxxxxxxx.
+      security:
+        - toolBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recipient_name, phone, address]
+              properties:
+                recipient_name: { type: string, maxLength: 80 }
+                phone: { type: string }
+                city: { type: string, maxLength: 60 }
+                address: { type: string, maxLength: 400 }
+      responses:
+        "200":
+          description: Saved, or saved=false with the reason
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      saved: { type: boolean }
+                      reason: { type: string, enum: [invalid_name, invalid_phone, invalid_address] }
+                      message: { type: string }
+                      delivery:
+                        type: object
+                        properties:
+                          recipient_name: { type: string }
+                          phone: { type: string }
+                          city: { type: string }
+                          address: { type: string }
         "401": { $ref: "#/components/responses/ToolError" }
   /internal/tools/handoff:
     post:
@@ -1578,6 +1700,45 @@ components:
           type: array
           items: { $ref: "#/components/schemas/RunSummary" }
         cart: { $ref: "#/components/schemas/Cart" }
+        orders:
+          type: array
+          items: { $ref: "#/components/schemas/Order" }
+
+    # ---- orders
+    OrderItem:
+      type: object
+      properties:
+        name: { type: string }
+        quantity: { type: integer }
+        unit_price_toman: { type: integer }
+        line_total_toman: { type: integer }
+        line_total_label: { type: string }
+    Order:
+      type: object
+      properties:
+        id: { type: string }
+        status: { type: string, enum: [pending_payment, paid, fulfilled, cancelled] }
+        conversation_id: { type: string }
+        contact_name: { type: string }
+        subtotal_toman: { type: integer }
+        discount_percent: { type: integer }
+        discount_toman: { type: integer }
+        total_toman: { type: integer }
+        total_label: { type: string }
+        recipient_name: { type: string }
+        recipient_phone: { type: string }
+        shipping_city: { type: string }
+        shipping_address: { type: string }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/OrderItem" }
+        flagged_for_review: { type: boolean, description: "Payment received after expiry and the stock could not be re-taken" }
+        review_reason: { type: string, example: paid_after_expiry_out_of_stock }
+        created_at: { type: string, format: date-time }
+        paid_at: { type: string, format: date-time, nullable: true }
+        expires_at: { type: string, format: date-time, nullable: true }
+        cancelled_at: { type: string, format: date-time, nullable: true }
+        fulfilled_at: { type: string, format: date-time, nullable: true }
 
     # ---- reports
     ChannelSales:
@@ -1656,7 +1817,7 @@ components:
               type: object
               properties:
                 order_id: { type: string }
-                status: { type: string, enum: [awaiting_payment, paid, cancelled] }
+                status: { type: string, enum: [pending_payment, paid] }
                 paid: { type: boolean }
                 payment_required: { type: boolean }
                 items:
@@ -1667,6 +1828,11 @@ components:
                 discount_percent: { type: integer }
                 total_toman: { type: integer }
                 total_label: { type: string }
+                expires_at: { type: string, format: date-time, description: "Payment deadline of an unpaid order (PAYMENT_TTL_MINUTES)" }
+                recipient_name: { type: string }
+                recipient_phone: { type: string }
+                shipping_city: { type: string }
+                shipping_address: { type: string }
     ToolOrderRejected:
       type: object
       properties:
@@ -1675,7 +1841,11 @@ components:
           type: object
           properties:
             placed: { type: boolean, enum: [false] }
-            reason: { type: string, enum: [empty_cart, out_of_stock, inactive_item] }
+            reason: { type: string, enum: [empty_cart, insufficient_stock, item_unavailable, missing_delivery_info] }
+            missing:
+              type: array
+              description: "Fields still missing for missing_delivery_info"
+              items: { type: string, enum: [recipient_name, phone, address] }
             message: { type: string }
     ToolPaymentLink:
       type: object
@@ -1694,6 +1864,8 @@ components:
             test_mode: { type: boolean }
             status: { type: string }
             already_paid: { type: boolean }
+            reason: { type: string, enum: [order_expired, order_cancelled], description: "Why no link was created" }
+            message: { type: string }
     ToolAvailability:
       type: object
       properties:

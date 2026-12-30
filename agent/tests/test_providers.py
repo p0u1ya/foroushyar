@@ -160,9 +160,12 @@ def test_pending_discount_blocks_the_following_order():
 
 
 def test_approved_discount_then_order_and_payment_link():
-    resp, core = run_mock("کرم آبرسان صورت رو میخوام با ۱۰ درصد تخفیف سفارش بدم")
+    resp, core = run_mock(
+        "کرم آبرسان صورت رو میخوام با ۱۰ درصد تخفیف سفارش بدم به نام سارا محمدی ۰۹۱۲۳۴۵۶۷۸۹ آدرس تهران خیابان ولیعصر پلاک ۱۰"
+    )
     names = tool_names(core)
     assert names.index("request_discount") < names.index("add_to_cart") < names.index("place_order") < names.index("create_payment_link")
+    assert "set_delivery_info" in names
     order = core.orders["ord_1001"]
     assert order["total_toman"] == 256500
     assert order["discount_percent"] == 10
@@ -184,6 +187,7 @@ def test_order_with_empty_cart_asks_for_items():
 def test_order_from_existing_cart_returns_payment_link():
     core = FakeCore()
     run_mock("کرم آبرسان صورت رو به سبد اضافه کن", core)
+    run_mock("به نام سارا محمدی ۰۹۱۲۳۴۵۶۷۸۹ آدرس تهران خیابان ولیعصر پلاک ۱۰", core)
     resp, _ = run_mock("سفارش رو نهایی کن و لینک پرداخت بده", core)
     assert "سفارش شما ثبت شد" in resp.reply
     assert "۲۸۵٬۰۰۰ تومان" in resp.reply
@@ -191,10 +195,46 @@ def test_order_from_existing_cart_returns_payment_link():
     assert resp.guard_violations == []
 
 
+def test_order_without_delivery_info_asks_for_it():
+    core = FakeCore()
+    run_mock("کرم آبرسان صورت رو به سبد اضافه کن", core)
+    resp, _ = run_mock("سفارش رو نهایی کن و لینک پرداخت بده", core)
+    assert "نام گیرنده" in resp.reply and "شماره تماس" in resp.reply and "آدرس" in resp.reply
+    assert core.orders == {}
+    assert "place_order" in tool_names(core) and "create_payment_link" not in tool_names(core)
+    assert resp.handoff is False and resp.guard_violations == []
+
+
+def test_delivery_message_is_saved_and_order_then_succeeds():
+    core = FakeCore()
+    run_mock("کرم آبرسان صورت رو به سبد اضافه کن", core)
+    resp, _ = run_mock("به نام سارا محمدی ۰۹۱۲۳۴۵۶۷۸۹ آدرس تهران خیابان ولیعصر پلاک ۱۰", core)
+    assert "اطلاعات ارسال ثبت شد" in resp.reply
+    assert core.delivery["recipient_name"] == "سارا محمدی"
+    assert core.delivery["phone"] == "09123456789"
+    assert "تهران خیابان ولیعصر پلاک 10" in core.delivery["address"]
+    assert resp.guard_violations == []
+    resp, _ = run_mock("سفارش رو ثبت کن", core)
+    assert "سفارش شما ثبت شد" in resp.reply
+    order = core.orders["ord_1001"]
+    assert order["recipient_phone"] == "09123456789" and order["recipient_name"] == "سارا محمدی"
+
+
+def test_parse_phone_and_delivery_fields():
+    from app.providers import normalize_text, parse_delivery, parse_phone
+
+    assert parse_phone(normalize_text("شماره‌ام ۰۹۱۲۳۴۵۶۷۸۹ است")) == "09123456789"
+    assert parse_phone(normalize_text("+98 912 345 6789")) == "09123456789"
+    assert parse_phone(normalize_text("کد پیگیری 1234567890")) == ""
+    fields = parse_delivery(normalize_text("به نام سارا محمدی ۰۹۱۲۳۴۵۶۷۸۹ آدرس تهران خیابان ولیعصر پلاک ۱۰ سفارش رو ثبت کن"))
+    assert fields == {"recipient_name": "سارا محمدی", "phone": "09123456789", "city": "", "address": "تهران خیابان ولیعصر پلاک 10"}
+
+
 def test_unapproved_discount_is_not_applied_to_order():
     core = FakeCore()
     core.discount = {"approved": False, "percent": 20, "status": "pending_approval"}
     run_mock("کرم آبرسان صورت رو به سبد اضافه کن", core)
+    run_mock("به نام سارا محمدی ۰۹۱۲۳۴۵۶۷۸۹ آدرس تهران خیابان ولیعصر پلاک ۱۰", core)
     resp, _ = run_mock("سفارش رو نهایی کن و لینک پرداخت بده", core)
     assert core.orders["ord_1001"]["total_toman"] == 285000
     assert core.orders["ord_1001"]["discount_percent"] == 0

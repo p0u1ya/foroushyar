@@ -146,6 +146,45 @@ const runs = [
   { id: "r4", conversation_id: "c6", contact_name: "رضا حسینی", status: "failed", provider: "openai", model: "gpt-4o-mini", error: "llm returned HTTP 503: upstream overloaded", attempts: 3, started_at: ago(1500), finished_at: ago(1490), reply_message_id: null, inbound_preview: "عطر گل رز موجود دارید؟" },
 ];
 
+
+const orders = [
+  {
+    id: "ord_a1b2c3d4-1111-4000-8000-000000000001", status: "pending_payment", conversation_id: "c1", contact_name: "سارا محمدی",
+    subtotal_toman: 570000, discount_percent: 0, discount_toman: 0, total_toman: 570000, total_label: money(570000),
+    recipient_name: "سارا محمدی", recipient_phone: "09123456789", shipping_city: "تهران", shipping_address: "خیابان ولیعصر، پلاک ۱۰، واحد ۲",
+    items: [{ name: "کرم آبرسان صورت", quantity: 2, unit_price_toman: 285000, line_total_toman: 570000, line_total_label: money(570000) }],
+    flagged_for_review: false, review_reason: "", created_at: ago(3), paid_at: null, expires_at: ago(-25), cancelled_at: null, fulfilled_at: null,
+  },
+  {
+    id: "ord_b2c3d4e5-2222-4000-8000-000000000002", status: "paid", conversation_id: "c3", contact_name: "نگار احمدی",
+    subtotal_toman: 640000, discount_percent: 10, discount_toman: 64000, total_toman: 576000, total_label: money(576000),
+    recipient_name: "نگار احمدی", recipient_phone: "09351234567", shipping_city: "تهران", shipping_address: "میدان ونک، خیابان گاندی، پلاک ۵",
+    items: [{ name: "سرم ویتامین سی", quantity: 2, unit_price_toman: 320000, line_total_toman: 640000, line_total_label: money(640000) }],
+    flagged_for_review: false, review_reason: "", created_at: ago(160), paid_at: ago(155), expires_at: null, cancelled_at: null, fulfilled_at: null,
+  },
+  {
+    id: "ord_c3d4e5f6-3333-4000-8000-000000000003", status: "fulfilled", conversation_id: "c4", contact_name: "مینا صادقی",
+    subtotal_toman: 150000, discount_percent: 0, discount_toman: 0, total_toman: 150000, total_label: money(150000),
+    recipient_name: "مینا صادقی", recipient_phone: "09121112233", shipping_city: "کرج", shipping_address: "میدان طالقانی، کوچه بهار، پلاک ۳",
+    items: [{ name: "ماسک صورت گل‌رز", quantity: 1, unit_price_toman: 150000, line_total_toman: 150000, line_total_label: money(150000) }],
+    flagged_for_review: false, review_reason: "", created_at: ago(420), paid_at: ago(410), expires_at: null, cancelled_at: null, fulfilled_at: ago(300),
+  },
+  {
+    id: "ord_d4e5f6a7-4444-4000-8000-000000000004", status: "cancelled", conversation_id: "c5", contact_name: "زهرا موسوی",
+    subtotal_toman: 240000, discount_percent: 0, discount_toman: 0, total_toman: 240000, total_label: money(240000),
+    recipient_name: "زهرا موسوی", recipient_phone: "09901234567", shipping_city: "تهران", shipping_address: "شهرک غرب، بلوار خوردین، پلاک ۱۲",
+    items: [{ name: "شامپو تقویت‌کننده مو", quantity: 1, unit_price_toman: 240000, line_total_toman: 240000, line_total_label: money(240000) }],
+    flagged_for_review: false, review_reason: "", created_at: ago(95), paid_at: null, expires_at: ago(60), cancelled_at: ago(58), fulfilled_at: null,
+  },
+  {
+    id: "ord_e5f6a7b8-5555-4000-8000-000000000005", status: "cancelled", conversation_id: "c2", contact_name: "علی کریمی",
+    subtotal_toman: 480000, discount_percent: 0, discount_toman: 0, total_toman: 480000, total_label: money(480000),
+    recipient_name: "علی کریمی", recipient_phone: "09123334455", shipping_city: "تهران", shipping_address: "خیابان آزادی، پلاک ۲۲۰",
+    items: [{ name: "عطر گل رز", quantity: 1, unit_price_toman: 480000, line_total_toman: 480000, line_total_label: money(480000) }],
+    flagged_for_review: true, review_reason: "paid_after_expiry_out_of_stock", created_at: ago(210), paid_at: ago(120), expires_at: ago(170), cancelled_at: ago(168), fulfilled_at: null,
+  },
+];
+
 const events = [
   { id: 14, conversation_id: "c1", contact_name: "سارا محمدی", run_id: "r1", type: "agent_reply", tool_name: "", payload: { handoff: false, reply: "این مورد نیاز به تأیید مدیر فروشگاه دارد. نتیجه را به شما اطلاع می‌دهم." }, created_at: ago(4) },
   { id: 13, conversation_id: "c1", contact_name: "سارا محمدی", run_id: "r1", type: "decision", tool_name: "", payload: { step: 1, action: "tool_call", detail: "request_discount", data: { arguments: { percent: 15, reason: "اگر ۱۵ درصد تخفیف بدید همین الان سفارش میدم" }, ok: true } }, created_at: ago(4) },
@@ -304,6 +343,7 @@ async function handleApi(req, res, url) {
       discount_requests: discounts.filter((d) => d.conversation_id === conv.id).sort((a, b) => (a.created_at < b.created_at ? 1 : -1)),
       runs: runs.filter((r) => r.conversation_id === conv.id).slice(0, 8),
       cart: cartFor(conv.id),
+      orders: orders.filter((o) => o.conversation_id === conv.id),
     });
   }
   if (convMatch && method === "PATCH") {
@@ -330,6 +370,29 @@ async function handleApi(req, res, url) {
   }
   const readMatch = path.match(/^\/api\/conversations\/([^/]+)\/read$/);
   if (readMatch) return send(res, 200, { ok: true });
+
+  if (path === "/api/orders" && method === "GET") {
+    const status = url.searchParams.get("status") || "";
+    const flagged = url.searchParams.get("flagged") === "true";
+    const list = orders.filter((o) => (!status || o.status === status) && (!flagged || o.flagged_for_review));
+    return send(res, 200, { orders: list, count: list.length });
+  }
+  const orderMatch = path.match(/^\/api\/orders\/([^/]+)\/(cancel|fulfill)$/);
+  if (orderMatch && method === "POST") {
+    const o = orders.find((x) => x.id === orderMatch[1]);
+    if (!o) return send(res, 404, { error: { code: "not_found", message: "سفارش یافت نشد" } });
+    if (orderMatch[2] === "cancel") {
+      if (o.status !== "pending_payment") return send(res, 409, { error: { code: "invalid_state", message: "این سفارش قابل لغو نیست" } });
+      o.status = "cancelled";
+      o.cancelled_at = new Date().toISOString();
+      o.expires_at = null;
+    } else {
+      if (o.status !== "paid") return send(res, 409, { error: { code: "invalid_state", message: "فقط سفارش پرداخت‌شده را می‌توان تحویل‌شده کرد" } });
+      o.status = "fulfilled";
+      o.fulfilled_at = new Date().toISOString();
+    }
+    return send(res, 200, { ok: true, order: o });
+  }
 
   if (path === "/api/discount-requests") {
     const status = url.searchParams.get("status") || "";

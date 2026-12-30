@@ -5,7 +5,7 @@ import { useAuth } from "../auth";
 import { formatDateTime, shortText, timeAgo, toPersianDigits } from "../format";
 import { useDocumentTitle, usePolling } from "../hooks";
 import { useI18n } from "../I18nProvider";
-import { channelKey, STAGES, stageKey, STATUSES, statusKey, senderKey } from "../stages";
+import { channelKey, orderStatusKey, STAGES, stageKey, STATUSES, statusKey, senderKey } from "../stages";
 import type { Conversation, ConversationDetail, ConversationStatus, DiscountRequest, Stage } from "../types";
 import { Badge, EmptyState, ErrorBox, Spinner, useToast, type BadgeTone } from "../ui";
 
@@ -18,6 +18,7 @@ const STAGE_TONE: Record<Stage, BadgeTone> = {
 };
 
 const RUN_TONE: Record<string, BadgeTone> = { processing: "amber", completed: "green", failed: "red" };
+const ORDER_TONE: Record<string, BadgeTone> = { pending_payment: "amber", paid: "green", fulfilled: "blue", cancelled: "gray" };
 
 export default function Inbox() {
   const { t, lang } = useI18n();
@@ -370,6 +371,26 @@ export default function Inbox() {
                         </div>
                       </>
                     )}
+                  </div>
+
+                  <div className="side-card">
+                    <div className="section-title">{t("inbox_orders")}</div>
+                    {(detail.orders ?? []).length === 0 ? (
+                      <div className="muted small">{t("inbox_orders_empty")}</div>
+                    ) : (
+                      <ul className="order-mini-list">
+                        {(detail.orders ?? []).map((o) => (
+                          <li key={o.id}>
+                            <Badge tone={ORDER_TONE[o.status] ?? "gray"}>{t(orderStatusKey(o.status))}</Badge>
+                            <span className="small">{o.total_label}</span>
+                            {o.flagged_for_review ? <Badge tone="red">{t("order_flagged")}</Badge> : null}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <Link className="btn btn-ghost btn-sm btn-block" to="/orders">
+                      {t("inbox_orders_all")}
+                    </Link>
                   </div>
 
                   <div className="side-card">

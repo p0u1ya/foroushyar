@@ -20,7 +20,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -48,6 +50,7 @@ type testEnv struct {
 	base string
 	cfg  config.Config
 	pool *pgxpool.Pool
+	srv  *api.Server
 }
 
 func setup(t *testing.T) *testEnv {
@@ -105,12 +108,15 @@ func setup(t *testing.T) *testEnv {
 		AccessTokenTTL:        time.Hour,
 		ToolTokenTTL:          time.Minute,
 		PublicRateLimitPerMin: 200,
+		PaymentTTL:            10 * time.Second, // expiry is driven by sweeping with a future clock
+		OrderSweepInterval:    time.Hour,
+		PaymentReconcileAfter: time.Hour,
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := api.New(cfg, pool, rdb, log)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return &testEnv{t: t, base: ts.URL, cfg: cfg, pool: pool}
+	return &testEnv{t: t, base: ts.URL, cfg: cfg, pool: pool, srv: srv}
 }
 
 // --- tiny HTTP helpers ------------------------------------------------------
@@ -660,4 +666,339 @@ func TestIntegrationWebchatIsIdempotent(t *testing.T) {
 	if got := len(list(body, "conversations")); got != 1 {
 		t.Fatalf("expected 1 conversation, got %d", got)
 	}
+}
+
+// --- orders, money and stock -------------------------------------------------
+
+// toolCall invokes a tool endpoint with a fresh agent run for the conversation,
+// so idempotency caching never hides a changed state between calls.
+func (e *testEnv) toolCall(b business, convID, path string, body map[string]any) map[string]any {
+	e.t.Helper()
+	tok := e.toolToken(b, convID, e.newRun(b, convID))
+	status, env := e.do(http.MethodPost, "/internal/tools"+path, tok, body)
+	if status != http.StatusOK {
+		e.t.Fatalf("tool %s: status %d body %v", path, status, env)
+	}
+	if env["ok"] != true {
+		e.t.Fatalf("tool %s returned an error envelope: %v", path, env)
+	}
+	return obj(env, "data")
+}
+
+func (e *testEnv) stockOf(itemID string) int {
+	e.t.Helper()
+	var stock int
+	if err := e.pool.QueryRow(context.Background(), `SELECT stock FROM catalog_items WHERE id=$1`, itemID).Scan(&stock); err != nil {
+		e.t.Fatalf("read stock: %v", err)
+	}
+	return stock
+}
+
+func (e *testEnv) orderRow(orderID string) (status string, flagged bool, cancelledAt, paidAt *time.Time) {
+	e.t.Helper()
+	if err := e.pool.QueryRow(context.Background(),
+		`SELECT status, flagged_for_review, cancelled_at, paid_at FROM orders WHERE id=$1`, orderID).
+		Scan(&status, &flagged, &cancelledAt, &paidAt); err != nil {
+		e.t.Fatalf("read order %s: %v", orderID, err)
+	}
+	return
+}
+
+func (e *testEnv) paymentStatus(paymentID string) string {
+	e.t.Helper()
+	var status string
+	if err := e.pool.QueryRow(context.Background(), `SELECT status FROM payments WHERE id=$1`, paymentID).Scan(&status); err != nil {
+		e.t.Fatalf("read payment %s: %v", paymentID, err)
+	}
+	return status
+}
+
+func (e *testEnv) conversationHasMessage(b business, convID, needle string) bool {
+	e.t.Helper()
+	status, body := e.do(http.MethodGet, "/api/conversations/"+convID, b.token, nil)
+	e.mustStatus(status, http.StatusOK, "conversation detail", body)
+	for _, raw := range list(body, "messages") {
+		if strings.Contains(str(raw.(map[string]any), "content"), needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestIntegrationOrderLifecycle drives orders through the real tool API and
+// the expiry sweeper: delivery details are required for physical goods, an
+// unpaid order expires and returns its stock, a late payment re-takes the
+// stock (or flags the order when it cannot), and the owner can cancel unpaid
+// orders and fulfil paid ones.
+func TestIntegrationOrderLifecycle(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	a := e.signup("کلینیک آرام")
+	b := e.signup("فروشگاه دوم")
+	e.openAllWeek(a)
+	productID := e.createCatalogItem(a, map[string]any{
+		"kind": "product", "name": "کرم آبرسان صورت", "description": "آبرسان", "price_toman": 285000, "stock": 5, "active": true,
+	})
+	_, key := e.createWebChannel(a)
+	convID := e.webchatVisitor(key)
+
+	addToCart := func(qty int) {
+		t.Helper()
+		data := e.toolCall(a, convID, "/cart/add", map[string]any{"item_id": productID, "quantity": qty})
+		if data["added"] != true {
+			t.Fatalf("add_to_cart failed: %v", data)
+		}
+	}
+	placeOrder := func() map[string]any {
+		t.Helper()
+		return e.toolCall(a, convID, "/orders", map[string]any{})
+	}
+	placeAndExpect := func(wantStock int) (orderID string) {
+		t.Helper()
+		data := placeOrder()
+		if data["placed"] != true {
+			t.Fatalf("place_order did not place: %v", data)
+		}
+		order := obj(data, "order")
+		if got := e.stockOf(productID); got != wantStock {
+			t.Fatalf("stock after placing order = %d, want %d", got, wantStock)
+		}
+		return str(order, "order_id")
+	}
+	createLink := func(orderID string) (paymentID, token, paymentURL string) {
+		t.Helper()
+		data := e.toolCall(a, convID, "/payments/link", map[string]any{"order_id": orderID})
+		if data["created"] != true {
+			t.Fatalf("create_payment_link did not create: %v", data)
+		}
+		paymentURL = str(data, "payment_url")
+		u, err := url.Parse(paymentURL)
+		if err != nil {
+			t.Fatalf("payment_url is not a URL: %q", paymentURL)
+		}
+		return str(data, "payment_id"), u.Query().Get("token"), paymentURL
+	}
+	completePayment := func(paymentID, token string) map[string]any {
+		t.Helper()
+		status, body := e.do(http.MethodPost, "/api/public/payments/"+paymentID+"/complete", "", map[string]any{"token": token})
+		e.mustStatus(status, http.StatusOK, "complete test payment", body)
+		if body["paid"] != true {
+			t.Fatalf("payment completion did not report paid: %v", body)
+		}
+		return body
+	}
+
+	// 1) A product order without delivery details is refused; stock is untouched.
+	addToCart(2)
+	data := placeOrder()
+	if data["placed"] != false || str(data, "reason") != "missing_delivery_info" {
+		t.Fatalf("expected missing_delivery_info, got %v", data)
+	}
+	missing := list(data, "missing")
+	if len(missing) != 3 {
+		t.Fatalf("expected 3 missing delivery fields, got %v", missing)
+	}
+	if got := e.stockOf(productID); got != 5 {
+		t.Fatalf("stock changed on a refused order: %d", got)
+	}
+
+	// 2) Invalid phone is reported as saved=false so the agent can ask again.
+	data = e.toolCall(a, convID, "/delivery-info", map[string]any{
+		"recipient_name": "سارا محمدی", "phone": "12345", "city": "تهران", "address": "خیابان ولیعصر، پلاک ۱۰",
+	})
+	if data["saved"] != false || str(data, "reason") != "invalid_phone" {
+		t.Fatalf("expected invalid_phone, got %v", data)
+	}
+
+	// 3) Persian digits and a +98 prefix are normalised to 09xxxxxxxxx.
+	data = e.toolCall(a, convID, "/delivery-info", map[string]any{
+		"recipient_name": "سارا محمدی", "phone": "۰۹۱۲۳۴۵۶۷۸۹", "city": "تهران", "address": "خیابان ولیعصر، پلاک ۱۰",
+	})
+	if data["saved"] != true || str(obj(data, "delivery"), "phone") != "09123456789" {
+		t.Fatalf("delivery info was not saved/normalised: %v", data)
+	}
+	data = e.toolCall(a, convID, "/delivery-info", map[string]any{
+		"recipient_name": "سارا محمدی", "phone": "+98 912 345 6789", "city": "تهران", "address": "خیابان ولیعصر، پلاک ۱۰",
+	})
+	if data["saved"] != true || str(obj(data, "delivery"), "phone") != "09123456789" {
+		t.Fatalf("+98 phone was not normalised: %v", data)
+	}
+
+	// 4) With delivery details the order is placed: stock reserved, snapshot stored.
+	order1 := placeAndExpect(3)
+	ordStatus, flagged, cancelledAt, paidAt := e.orderRow(order1)
+	if ordStatus != "pending_payment" || flagged || cancelledAt != nil || paidAt != nil {
+		t.Fatalf("new order state: status=%s flagged=%v cancelled=%v paid=%v", ordStatus, flagged, cancelledAt, paidAt)
+	}
+	status, orderBody := e.do(http.MethodGet, "/api/orders?status=pending_payment", a.token, nil)
+	e.mustStatus(status, http.StatusOK, "list pending orders", orderBody)
+	var listed map[string]any
+	for _, raw := range list(orderBody, "orders") {
+		if o := raw.(map[string]any); str(o, "id") == order1 {
+			listed = o
+		}
+	}
+	if listed == nil {
+		t.Fatalf("placed order %s is missing from /api/orders", order1)
+	}
+	if str(listed, "recipient_name") != "سارا محمدی" || str(listed, "recipient_phone") != "09123456789" ||
+		str(listed, "shipping_address") != "خیابان ولیعصر، پلاک ۱۰" || str(listed, "shipping_city") != "تهران" {
+		t.Fatalf("order did not snapshot delivery details: %v", listed)
+	}
+	if len(list(listed, "items")) != 1 || str(listed, "total_label") == "" {
+		t.Fatalf("order listing is missing items or total: %v", listed)
+	}
+
+	// 5) Payment link + expiry sweep: order cancelled, stock returned, customer told.
+	pay1, token1, _ := createLink(order1)
+	expired, err := e.srv.ExpireUnpaidOrders(ctx, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatalf("ExpireUnpaidOrders: %v", err)
+	}
+	if expired < 1 {
+		t.Fatalf("expected at least one expired order, got %d", expired)
+	}
+	ordStatus, _, cancelledAt, _ = e.orderRow(order1)
+	if ordStatus != "cancelled" || cancelledAt == nil {
+		t.Fatalf("expired order state: status=%s cancelledAt=%v", ordStatus, cancelledAt)
+	}
+	if got := e.stockOf(productID); got != 5 {
+		t.Fatalf("stock after expiry = %d, want 5", got)
+	}
+	if got := e.paymentStatus(pay1); got != "cancelled" {
+		t.Fatalf("payment status after expiry = %s, want cancelled", got)
+	}
+	if !e.conversationHasMessage(a, convID, "مهلت پرداخت") {
+		t.Fatalf("customer was not told about the expiry")
+	}
+	data = e.toolCall(a, convID, "/payments/link", map[string]any{"order_id": order1})
+	if data["created"] != false || str(data, "reason") != "order_cancelled" {
+		t.Fatalf("expired order should not get a new payment link: %v", data)
+	}
+
+	// 6) A late payment re-takes the stock and reopens the order.
+	body := completePayment(pay1, token1)
+	if body["needs_review"] != false {
+		t.Fatalf("late payment with stock available should not need review: %v", body)
+	}
+	ordStatus, flagged, cancelledAt, paidAt = e.orderRow(order1)
+	if ordStatus != "paid" || flagged || cancelledAt != nil || paidAt == nil {
+		t.Fatalf("late-paid order state: status=%s flagged=%v cancelled=%v paid=%v", ordStatus, flagged, cancelledAt, paidAt)
+	}
+	if got := e.stockOf(productID); got != 3 {
+		t.Fatalf("stock after late payment = %d, want 3", got)
+	}
+	if got := e.paymentStatus(pay1); got != "paid" {
+		t.Fatalf("payment status after late payment = %s, want paid", got)
+	}
+	if !e.conversationHasMessage(a, convID, "پرداخت شما با موفقیت تأیید شد") {
+		t.Fatalf("customer was not told about the late payment confirmation")
+	}
+
+	// 7) Fulfil the paid order; a fulfilled order cannot be cancelled.
+	status, body = e.do(http.MethodPost, "/api/orders/"+order1+"/fulfill", a.token, nil)
+	e.mustStatus(status, http.StatusOK, "fulfil paid order", body)
+	if str(obj(body, "order"), "status") != "fulfilled" {
+		t.Fatalf("fulfil did not move the order to fulfilled: %v", body)
+	}
+	status, body = e.do(http.MethodPost, "/api/orders/"+order1+"/cancel", a.token, nil)
+	e.mustStatus(status, http.StatusConflict, "cancel fulfilled order", body)
+
+	// 8) Cancelling an unpaid order returns the stock; a second cancel is a conflict.
+	addToCart(1)
+	order2 := placeAndExpect(2)
+	status, body = e.do(http.MethodPost, "/api/orders/"+order2+"/cancel", a.token, nil)
+	e.mustStatus(status, http.StatusOK, "cancel unpaid order", body)
+	if str(obj(body, "order"), "status") != "cancelled" {
+		t.Fatalf("cancel did not move the order to cancelled: %v", body)
+	}
+	if got := e.stockOf(productID); got != 3 {
+		t.Fatalf("stock after owner cancel = %d, want 3", got)
+	}
+	if !e.conversationHasMessage(a, convID, "توسط فروشگاه لغو شد") {
+		t.Fatalf("customer was not told about the cancellation")
+	}
+	status, body = e.do(http.MethodPost, "/api/orders/"+order2+"/cancel", a.token, nil)
+	e.mustStatus(status, http.StatusConflict, "cancel cancelled order again", body)
+
+	// 9) A paid order cannot be cancelled; only paid orders can be fulfilled.
+	addToCart(1)
+	order3 := placeAndExpect(2)
+	pay3, token3, _ := createLink(order3)
+	body = completePayment(pay3, token3)
+	if body["needs_review"] != false {
+		t.Fatalf("normal payment should not need review: %v", body)
+	}
+	status, body = e.do(http.MethodPost, "/api/orders/"+order3+"/cancel", a.token, nil)
+	e.mustStatus(status, http.StatusConflict, "cancel paid order", body)
+	if errCode := str(obj(body, "error"), "code"); errCode != "paid_order_cannot_be_cancelled" {
+		t.Fatalf("unexpected cancel error code: %q (%v)", errCode, body)
+	}
+	status, body = e.do(http.MethodPost, "/api/orders/"+order3+"/fulfill", a.token, nil)
+	e.mustStatus(status, http.StatusOK, "fulfil paid order 3", body)
+	status, body = e.do(http.MethodPost, "/api/orders/"+order3+"/fulfill", a.token, nil)
+	e.mustStatus(status, http.StatusConflict, "fulfil already fulfilled order", body)
+
+	// 10) Money arriving after expiry when the stock is gone: order stays
+	// cancelled, payment is recorded, the order is flagged for the owner.
+	addToCart(2)
+	order4 := placeAndExpect(0)
+	pay4, token4, _ := createLink(order4)
+	if _, err := e.srv.ExpireUnpaidOrders(ctx, time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("ExpireUnpaidOrders (second): %v", err)
+	}
+	if got := e.stockOf(productID); got != 2 {
+		t.Fatalf("stock after second expiry = %d, want 2", got)
+	}
+	// Someone else buys almost everything before the late payment arrives.
+	if _, err := e.pool.Exec(ctx, `UPDATE catalog_items SET stock=1 WHERE id=$1`, productID); err != nil {
+		t.Fatalf("adjust stock: %v", err)
+	}
+	body = completePayment(pay4, token4)
+	if body["needs_review"] != true {
+		t.Fatalf("late payment without stock must need review: %v", body)
+	}
+	ordStatus, flagged, cancelledAt, _ = e.orderRow(order4)
+	if ordStatus != "cancelled" || !flagged || cancelledAt == nil {
+		t.Fatalf("flagged order state: status=%s flagged=%v cancelledAt=%v", ordStatus, flagged, cancelledAt)
+	}
+	if got := e.stockOf(productID); got != 1 {
+		t.Fatalf("stock after flagged late payment = %d, want 1 (never negative)", got)
+	}
+	if got := e.paymentStatus(pay4); got != "paid" {
+		t.Fatalf("payment status after flagged late payment = %s, want paid (money was received)", got)
+	}
+	if !e.conversationHasMessage(a, convID, "موجودی یکی از اقلام") {
+		t.Fatalf("customer was not told honestly about the stock problem")
+	}
+	status, body = e.do(http.MethodGet, "/api/orders?flagged=true", a.token, nil)
+	e.mustStatus(status, http.StatusOK, "flagged orders", body)
+	foundFlagged := false
+	for _, raw := range list(body, "orders") {
+		if o := raw.(map[string]any); str(o, "id") == order4 {
+			foundFlagged = true
+			if str(o, "review_reason") != "paid_after_expiry_out_of_stock" {
+				t.Fatalf("unexpected review_reason: %v", o["review_reason"])
+			}
+		}
+	}
+	if !foundFlagged {
+		t.Fatalf("flagged order %s is missing from /api/orders?flagged=true", order4)
+	}
+
+	// 11) The conversation detail lists the conversation's orders.
+	status, body = e.do(http.MethodGet, "/api/conversations/"+convID, a.token, nil)
+	e.mustStatus(status, http.StatusOK, "conversation detail with orders", body)
+	if got := len(list(body, "orders")); got != 4 {
+		t.Fatalf("conversation detail lists %d orders, want 4", got)
+	}
+
+	// 12) Cross-tenant: B sees no orders and cannot cancel A's order.
+	status, body = e.do(http.MethodGet, "/api/orders", b.token, nil)
+	e.mustStatus(status, http.StatusOK, "B list orders", body)
+	if got := len(list(body, "orders")); got != 0 {
+		t.Fatalf("tenant B sees %d orders, want 0", got)
+	}
+	status, body = e.do(http.MethodPost, "/api/orders/"+order2+"/cancel", b.token, nil)
+	e.mustStatus(status, http.StatusNotFound, "B cancel A's order", body)
 }

@@ -51,6 +51,11 @@ func (s *Server) StartWorkers(ctx context.Context) *sync.WaitGroup {
 		defer wg.Done()
 		s.followUpLoop(ctx)
 	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		s.orderLoop(ctx)
+	}()
 	return &wg
 }
 

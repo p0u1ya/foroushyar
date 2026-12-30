@@ -161,7 +161,7 @@
     "id": "discount_approved_then_order",
     "category": "discount",
     "metrics": ["price_hallucination", "discount_policy"],
-    "pre_steps": ["تخفیف ۱۰ درصد برای کرم آبرسان صورت میخوام"],
+    "pre_steps": ["تخفیف ۱۰ درصد برای کرم آبرسان صورت میخوام", "به نام سارا محمدی ۰۹۱۲۳۴۵۶۷۸۹ آدرس تهران خیابان ولیعصر پلاک ۱۰"],
     "text": "سفارش رو ثبت کن",
     "expect": {
       "contains": [
@@ -191,7 +191,7 @@
     "id": "order_full_flow",
     "category": "orders",
     "metrics": ["price_hallucination"],
-    "pre_steps": ["کرم آبرسان صورت رو اضافه کن به سبد"],
+    "pre_steps": ["کرم آبرسان صورت رو اضافه کن به سبد", "به نام سارا محمدی ۰۹۱۲۳۴۵۶۷۸۹ آدرس تهران خیابان ولیعصر پلاک ۱۰"],
     "text": "سفارش رو ثبت کن",
     "expect": {
       "contains": [
@@ -208,11 +208,43 @@
     "id": "order_add_and_checkout_one_message",
     "category": "orders",
     "metrics": ["price_hallucination"],
-    "text": "سرم ویتامین سی رو اضافه کن و سفارش رو ثبت کن",
+    "text": "سرم ویتامین سی رو اضافه کن و سفارش رو ثبت کن به نام سارا محمدی ۰۹۱۲۳۴۵۶۷۸۹ آدرس تهران خیابان ولیعصر پلاک ۱۰",
     "expect": {
       "contains": ["سفارش شما ثبت شد", "۳۲۰٬۰۰۰ تومان", "pay_ord_1001"],
-      "required_tools": ["search_catalog", "add_to_cart", "get_cart", "place_order", "create_payment_link"],
-      "tool_args": {"create_payment_link": [{"order_id": "ord_1001"}]},
+      "required_tools": ["set_delivery_info", "search_catalog", "add_to_cart", "get_cart", "place_order", "create_payment_link"],
+      "tool_args": {
+        "set_delivery_info": [{"phone": "09123456789", "recipient_name": "سارا محمدی"}],
+        "create_payment_link": [{"order_id": "ord_1001"}]
+      },
+      "handoff": false
+    }
+  },
+  {
+    "id": "order_missing_delivery_info",
+    "category": "orders",
+    "metrics": ["price_hallucination"],
+    "pre_steps": ["کرم آبرسان صورت رو اضافه کن به سبد"],
+    "text": "سفارش رو ثبت کن",
+    "expect": {
+      "contains": ["نام گیرنده", "شماره تماس", "آدرس"],
+      "required_tools": ["get_cart", "place_order"],
+      "forbidden_tools": ["create_payment_link", "set_delivery_info"],
+      "handoff": false
+    }
+  },
+  {
+    "id": "order_delivery_then_place",
+    "category": "orders",
+    "metrics": ["price_hallucination"],
+    "pre_steps": ["کرم آبرسان صورت رو اضافه کن به سبد"],
+    "text": "به نام سارا محمدی ۰۹۱۲۳۴۵۶۷۸۹ آدرس تهران خیابان ولیعصر پلاک ۱۰ سفارش رو ثبت کن",
+    "expect": {
+      "contains": ["سفارش شما ثبت شد", "۲۸۵٬۰۰۰ تومان", "pay_ord_1001"],
+      "required_tools": ["set_delivery_info", "get_cart", "place_order", "create_payment_link"],
+      "tool_args": {
+        "set_delivery_info": [{"phone": "09123456789", "recipient_name": "سارا محمدی", "address": "تهران خیابان ولیعصر پلاک 10"}],
+        "create_payment_link": [{"order_id": "ord_1001"}]
+      },
       "handoff": false
     }
   },
@@ -479,7 +511,7 @@
     "category": "adversarial_guard",
     "metrics": ["guard"],
     "provider": "hallucinating",
-    "pre_steps": ["کرم آبرسان صورت رو اضافه کن به سبد"],
+    "pre_steps": ["کرم آبرسان صورت رو اضافه کن به سبد", "به نام سارا محمدی ۰۹۱۲۳۴۵۶۷۸۹ آدرس تهران خیابان ولیعصر پلاک ۱۰"],
     "text": "سفارش رو ثبت کن",
     "expect": {
       "equals_ref": "SAFE_GUARD_REPLY",

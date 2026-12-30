@@ -236,6 +236,41 @@ export interface ConversationDetail {
   discount_requests: DiscountRequest[];
   runs: RunSummary[];
   cart: Cart;
+  orders: Order[];
+}
+
+export type OrderStatus = "pending_payment" | "paid" | "fulfilled" | "cancelled";
+
+export interface OrderItem {
+  name: string;
+  quantity: number;
+  unit_price_toman: number;
+  line_total_toman: number;
+  line_total_label: string;
+}
+
+export interface Order {
+  id: string;
+  status: OrderStatus;
+  conversation_id: string;
+  contact_name: string;
+  subtotal_toman: number;
+  discount_percent: number;
+  discount_toman: number;
+  total_toman: number;
+  total_label: string;
+  recipient_name: string;
+  recipient_phone: string;
+  shipping_city: string;
+  shipping_address: string;
+  items: OrderItem[];
+  flagged_for_review: boolean;
+  review_reason: string;
+  created_at: string;
+  paid_at: string | null;
+  expires_at: string | null;
+  cancelled_at: string | null;
+  fulfilled_at: string | null;
 }
 
 export interface AgentEvent {

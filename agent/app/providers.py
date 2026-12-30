@@ -228,9 +228,16 @@ def parse_percent(norm: str) -> int | None:
 
 def parse_quantity(norm: str) -> int:
     m = re.search(r"(\d+)\s*(?:تا|عدد|دونه|دانه|جلد)", norm)
-    if m:
+    if m and len(m.group(1)) <= 4:
         return max(1, int(m.group(1)))
+    if parse_phone(norm):
+        # A message carrying a phone number is delivery info: stray digits are
+        # house numbers or postal codes, not quantities.
+        return 1
     for m2 in re.finditer(r"(\d+)", norm):
+        # Phone numbers and long ids are not quantities.
+        if len(m2.group(1)) > 4:
+            continue
         after = norm[m2.end():m2.end() + 12]
         if re.match(r"\s*(?:درصد|٪|%|روز|ساعت|[:/])", after):
             continue
@@ -282,6 +289,57 @@ def parse_date_request(norm: str) -> dict[str, Any]:
     if "امروز" in norm:
         return {"date": "today", "weekday": None, "offset": None}
     return {"date": "", "weekday": None, "offset": None}
+
+
+# --- delivery details (rules policy) ----------------------------------------
+
+_PHONE_RE = re.compile(r"(?<!\d)(?:\+?98|0098|0)?9\d{9}(?!\d)")
+
+
+def parse_phone(norm: str) -> str:
+    """Return the first Iranian mobile number in normalised text as 09xxxxxxxxx."""
+    # Customers write numbers with spaces or dashes; drop separators between digits.
+    compact = re.sub(r"(?<=\d)[\s\-()]+(?=\d)", "", norm)
+    m = _PHONE_RE.search(compact)
+    if not m:
+        return ""
+    digits = re.sub(r"\D", "", m.group(0))
+    if digits.startswith("0098"):
+        digits = "0" + digits[4:]
+    elif digits.startswith("98") and len(digits) == 12:
+        digits = "0" + digits[2:]
+    elif digits.startswith("9") and len(digits) == 10:
+        digits = "0" + digits
+    return digits if re.fullmatch(r"09\d{9}", digits) else ""
+
+
+def parse_delivery(norm: str) -> dict[str, str]:
+    """Extract recipient name, phone, city and address from a normalised message.
+
+    ``norm`` comes from ``normalize_text``, which maps «آ» to «ا», so the
+    address marker is matched in its normalised form («ادرس»).
+    """
+    phone = parse_phone(norm)
+    name = ""
+    m = re.search(r"به نام\s+(.+?)(?:\s+(?:\+?98|0098|0)?9\d{9}|\s+ادرس|\s+شماره|\s+تلفن|$)", norm)
+    if m:
+        name = m.group(1).strip()
+    if not name:
+        name = "مشتری"
+    address = ""
+    m = re.search(r"ادرس\s+(.+)$", norm)
+    if m:
+        address = m.group(1)
+    else:
+        pm = re.search(r"(?:\+?98|0098|0)?9[\d\s\-()]{9,}", norm)
+        address = norm[pm.end():] if pm else ""
+        address = re.sub(r"^\s*ادرس\s+", "", address)
+    address = re.split(r"\s+(?:سفارش|ثبت|پرداخت|لینک|تخفیف)\b", address)[0].strip()
+    city = ""
+    cm = re.search(r"شهر\s+(\S+)", norm)
+    if cm:
+        city = cm.group(1).strip()
+    return {"recipient_name": name, "phone": phone, "city": city, "address": address}
 
 
 def _tool_msgs(messages: list[dict[str, Any]], after: int) -> list[tuple[str, dict[str, Any]]]:
@@ -367,6 +425,7 @@ class MockProvider:
         percent = parse_percent(norm)
         quantity = parse_quantity(norm)
         date_req = parse_date_request(norm)
+        phone = parse_phone(norm)
 
         wants_handoff = _has(norm, ["پشتیبان", "اپراتور", "انسان", "کارشناس", "مدیر", "شکایت", "human", "operator"])
         wants_discount = _has(norm, ["تخفیف", "درصد"]) or percent is not None
@@ -445,6 +504,20 @@ class MockProvider:
                 )
             return final(f"متأسفانه این زمان قابل رزرو نبود: {booking.get('message', 'این زمان در دسترس نیست.')} لطفاً زمان دیگری را بفرمایید.")
 
+        # 3.5) Delivery details: a message carrying a mobile number is delivery info.
+        if phone:
+            saved = _last_data(calls, "set_delivery_info")
+            if saved is None:
+                return call("set_delivery_info", parse_delivery(norm))
+            if not saved.get("saved"):
+                return final(str(saved.get("message") or "اطلاعات ارسال کامل نیست؛ لطفاً نام گیرنده، شماره تماس و آدرس را بفرستید."))
+            if not (wants_order or wants_payment):
+                d = saved.get("delivery") or {}
+                return final(
+                    f"اطلاعات ارسال ثبت شد ✅ گیرنده: {d.get('recipient_name', '')} — تلفن: {_fa_digits(d.get('phone', ''))} — آدرس: {d.get('address', '')}."
+                )
+            # The customer also wants to order: continue to the order flow below.
+
         # 4) Remove from cart.
         if wants_remove:
             search = _last_data(calls, "search_catalog")
@@ -506,6 +579,15 @@ class MockProvider:
             if not items:
                 return final("سبد خرید شما خالی است. اول بفرمایید چه محصولی می‌خواهید تا به سبد اضافه کنم.")
             placed = _last_data(calls, "place_order")
+            if placed is not None and not placed.get("placed") and placed.get("reason") == "missing_delivery_info":
+                saved = _last_data(calls, "set_delivery_info")
+                if saved is not None and saved.get("saved"):
+                    return call("place_order")
+                if phone and saved is None:
+                    return call("set_delivery_info", parse_delivery(norm))
+                if saved is not None and not saved.get("saved"):
+                    return final(str(saved.get("message") or "اطلاعات ارسال کامل نیست؛ لطفاً نام گیرنده، شماره تماس و آدرس را بفرستید."))
+                return final("برای ثبت سفارش کالای فیزیکی، لطفاً نام گیرنده، شماره تماس و آدرس ارسال را بفرمایید.")
             if placed is None:
                 return call("place_order")
             if not placed.get("placed"):

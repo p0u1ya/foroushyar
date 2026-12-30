@@ -8,7 +8,10 @@ delivery — and checks what the demo owner sees in the panel API:
 1. a price question gets an answer quoting the seeded price, and the agent run
    behind it is completed with a `search_catalog` tool call in its event log;
 2. an above-cap discount request gets the safe pending message without the
-   percentage, and a pending discount request appears for the owner.
+   percentage, and a pending discount request appears for the owner;
+3. a product order is refused until delivery details are given, then placed
+   with a payment link, the stock is reserved, and the owner cancelling the
+   unpaid order returns the stock.
 
 Requires only the Python standard library. Run against a stack started with
 `docker compose up -d` (demo seed enabled):
@@ -161,6 +164,58 @@ def main() -> int:
         f"pending request has requested_percent={mine[0].get('requested_percent')}, want {ABOVE_CAP_PERCENT}",
     )
     log("turn 2: above-cap discount is pending for the owner and was not disclosed")
+
+    # --- turns 3-6: cart -> delivery details -> order -> payment link --------
+    def catalog_stock(product_name: str) -> int:
+        _, body = http("GET", "/api/catalog", token=token)
+        for item in body.get("items") or []:
+            if item.get("name") == product_name:
+                stock = item.get("stock")
+                require(isinstance(stock, int), f"catalog item {product_name!r} has no stock: {item}")
+                return stock
+        raise SmokeFailure(f"catalog item {product_name!r} not found")
+
+    def agent_turn(after_seq: int, text: str) -> tuple[str, int]:
+        send_message(session, text)
+        msg = wait_for_agent_reply(session, after_seq, REPLY_TIMEOUT)
+        return msg.get("content") or "", int(msg.get("seq") or after_seq)
+
+    stock_before = catalog_stock(SEEDED_PRODUCT)
+    seq = int(reply2.get("seq") or 0)
+
+    text3, seq = agent_turn(seq, f"{SEEDED_PRODUCT} رو اضافه کن به سبد")
+    require("به سبد خرید اضافه شد" in text3, f"add-to-cart reply unexpected: {text3!r}")
+    log("turn 3: product added to the cart")
+
+    text4, seq = agent_turn(seq, "سفارش رو ثبت کن")
+    require("نام گیرنده" in text4 and "آدرس" in text4, f"expected a request for delivery details, got {text4!r}")
+    require("/pay/" not in text4, f"an order without delivery details must not produce a payment link: {text4!r}")
+    log("turn 4: order refused until delivery details are given")
+
+    text5, seq = agent_turn(seq, "به نام سارا محمدی ۰۹۱۲۳۴۵۶۷۸۹ آدرس تهران خیابان ولیعصر پلاک ۱۰")
+    require("اطلاعات ارسال ثبت شد" in text5, f"delivery details were not saved: {text5!r}")
+    log("turn 5: delivery details saved")
+
+    text6, seq = agent_turn(seq, "سفارش رو ثبت کن")
+    require("سفارش شما ثبت شد" in text6, f"order was not placed: {text6!r}")
+    require("/pay/" in text6, f"order reply has no payment link: {text6!r}")
+    log("turn 6: order placed and payment link created")
+
+    # --- the owner sees the order, the stock is reserved, cancel returns it ---
+    _, pending_orders = http("GET", "/api/orders?status=pending_payment", token=token)
+    order = next((o for o in (pending_orders.get("orders") or []) if o.get("conversation_id") == conversation_id), None)
+    require(order is not None, "the new order is missing from /api/orders?status=pending_payment")
+    require(order.get("recipient_phone") == "09123456789", f"order phone was not normalised: {order.get('recipient_phone')!r}")
+    require(order.get("recipient_name") == "سارا محمدی", f"order recipient unexpected: {order.get('recipient_name')!r}")
+    require("ولیعصر" in (order.get("shipping_address") or ""), f"order address unexpected: {order.get('shipping_address')!r}")
+    require(int(order.get("total_toman") or 0) == 320000, f"order total unexpected: {order.get('total_toman')}")
+    require(catalog_stock(SEEDED_PRODUCT) == stock_before - 1, "stock was not reserved by the order")
+    log(f"turn 6: order {str(order.get('id'))[:8]} visible to the owner, stock reserved")
+
+    status, cancelled = http("POST", f"/api/orders/{order['id']}/cancel", token=token)
+    require(status == 200 and (cancelled.get("order") or {}).get("status") == "cancelled", f"owner cancel failed: {cancelled}")
+    require(catalog_stock(SEEDED_PRODUCT) == stock_before, "stock was not returned after cancelling the unpaid order")
+    log("turn 6: owner cancelled the unpaid order and stock returned")
 
     print("SMOKE OK")
     return 0

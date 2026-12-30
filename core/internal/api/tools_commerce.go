@@ -37,6 +37,11 @@ type orderView struct {
 	Items           []orderItemView `json:"items"`
 	PaymentRequired bool            `json:"payment_required"`
 	Paid            bool            `json:"paid"`
+	ExpiresAt       *time.Time      `json:"expires_at,omitempty"`
+	RecipientName   string          `json:"recipient_name,omitempty"`
+	RecipientPhone  string          `json:"recipient_phone,omitempty"`
+	ShippingCity    string          `json:"shipping_city,omitempty"`
+	ShippingAddress string          `json:"shipping_address,omitempty"`
 }
 
 func (s *Server) toolPlaceOrder(w http.ResponseWriter, r *http.Request) {
@@ -56,8 +61,11 @@ func (s *Server) toolPlaceOrder(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, c.Cid); err != nil {
 			return nil, err
 		}
-		var contactID string
-		if err := tx.QueryRow(ctx, `SELECT contact_id FROM conversations WHERE id=$1 AND business_id=$2`, c.Cid, c.Bid).Scan(&contactID); err != nil {
+		var contactID, deliveryName, deliveryPhone, deliveryCity, deliveryAddress string
+		if err := tx.QueryRow(ctx, `
+			SELECT contact_id, delivery_name, delivery_phone, delivery_city, delivery_address
+			FROM conversations WHERE id=$1 AND business_id=$2`, c.Cid, c.Bid).
+			Scan(&contactID, &deliveryName, &deliveryPhone, &deliveryCity, &deliveryAddress); err != nil {
 			if dbNotFound(err) {
 				return nil, terr(http.StatusNotFound, "conversation_not_found", "گفتگو یافت نشد")
 			}
@@ -72,7 +80,7 @@ func (s *Server) toolPlaceOrder(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		rows, err := tx.Query(ctx, `
-			SELECT ci.catalog_item_id, ci.quantity, c.name, c.price_toman, c.stock, c.active, c.kind
+			SELECT ci.catalog_item_id, ci.quantity, c.name, c.price_toman, c.stock, c.active, c.kind, c.requires_shipping
 			FROM cart_items ci
 			JOIN catalog_items c ON c.id=ci.catalog_item_id AND c.business_id=ci.business_id
 			WHERE ci.cart_id=$1 AND ci.business_id=$2
@@ -82,18 +90,19 @@ func (s *Server) toolPlaceOrder(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		type line struct {
-			itemID   string
-			name     string
-			quantity int
-			price    int64
-			stock    *int
-			active   bool
-			kind     string
+			itemID           string
+			name             string
+			quantity         int
+			price            int64
+			stock            *int
+			active           bool
+			kind             string
+			requiresShipping bool
 		}
 		var lines []line
 		for rows.Next() {
 			var l line
-			if err := rows.Scan(&l.itemID, &l.quantity, &l.name, &l.price, &l.stock, &l.active, &l.kind); err != nil {
+			if err := rows.Scan(&l.itemID, &l.quantity, &l.name, &l.price, &l.stock, &l.active, &l.kind, &l.requiresShipping); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -107,6 +116,7 @@ func (s *Server) toolPlaceOrder(w http.ResponseWriter, r *http.Request) {
 			return map[string]any{"placed": false, "reason": "empty_cart", "message": "سبد خرید خالی است."}, nil
 		}
 		var subtotal int64
+		needsShipping := false
 		for _, l := range lines {
 			if !l.active || l.kind != "product" || l.stock == nil {
 				return map[string]any{"placed": false, "reason": "item_unavailable", "item_id": l.itemID, "name": l.name, "message": "یکی از اقلام سبد خرید دیگر در دسترس نیست."}, nil
@@ -118,7 +128,21 @@ func (s *Server) toolPlaceOrder(w http.ResponseWriter, r *http.Request) {
 					"message": "موجودی یکی از اقلام سبد خرید کافی نیست.",
 				}, nil
 			}
+			if l.requiresShipping {
+				needsShipping = true
+			}
 			subtotal += l.price * int64(l.quantity)
+		}
+		// Physical goods need somewhere to go: refuse the order until the
+		// conversation has a recipient name, phone and address.
+		if needsShipping {
+			missing := deliveryMissing(deliveryName, deliveryPhone, deliveryAddress)
+			if len(missing) > 0 {
+				return map[string]any{
+					"placed": false, "reason": "missing_delivery_info", "missing": missing,
+					"message": "برای ارسال سفارش، نام گیرنده، شماره تماس و آدرس لازم است.",
+				}, nil
+			}
 		}
 		disc, err := getApprovedDiscount(ctx, tx, c.Bid, c.Cid, true)
 		if err != nil {
@@ -136,14 +160,19 @@ func (s *Server) toolPlaceOrder(w http.ResponseWriter, r *http.Request) {
 		orderID := uuid.NewString()
 		status := "pending_payment"
 		var paidAt any
+		var expiresAt *time.Time
 		if total == 0 {
 			status = "paid"
 			paidAt = s.now()
+		} else {
+			exp := s.now().Add(s.cfg.PaymentTTL)
+			expiresAt = &exp
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO orders(id,business_id,conversation_id,contact_id,cart_id,status,subtotal_toman,discount_percent,discount_toman,total_toman,discount_request_id,paid_at)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-			orderID, c.Bid, c.Cid, contactID, cartID, status, subtotal, discountPercent, discountToman, total, discountRequestID, paidAt); err != nil {
+			INSERT INTO orders(id,business_id,conversation_id,contact_id,cart_id,status,subtotal_toman,discount_percent,discount_toman,total_toman,discount_request_id,paid_at,expires_at,recipient_name,recipient_phone,shipping_city,shipping_address)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+			orderID, c.Bid, c.Cid, contactID, cartID, status, subtotal, discountPercent, discountToman, total, discountRequestID, paidAt,
+			expiresAt, deliveryName, deliveryPhone, deliveryCity, deliveryAddress); err != nil {
 			return nil, err
 		}
 		items := make([]orderItemView, 0, len(lines))
@@ -185,6 +214,7 @@ func (s *Server) toolPlaceOrder(w http.ResponseWriter, r *http.Request) {
 			OrderID: orderID, Status: status, SubtotalToman: subtotal, SubtotalLabel: jalali.FormatToman(subtotal),
 			DiscountPercent: discountPercent, DiscountToman: discountToman, DiscountLabel: jalali.FormatToman(discountToman),
 			TotalToman: total, TotalLabel: jalali.FormatToman(total), Items: items, PaymentRequired: status == "pending_payment", Paid: status == "paid",
+			ExpiresAt: expiresAt, RecipientName: deliveryName, RecipientPhone: deliveryPhone, ShippingCity: deliveryCity, ShippingAddress: deliveryAddress,
 		}
 		s.logEvent(ctx, c.Bid, c.Cid, c.Rid, "order_placed", "", map[string]any{"order_id": orderID, "total_toman": total, "discount_percent": discountPercent})
 		msg := "سفارش ثبت شد و در انتظار پرداخت است."
@@ -217,7 +247,8 @@ func (s *Server) toolCreatePaymentLink(w http.ResponseWriter, r *http.Request) {
 		defer tx.Rollback(ctx)
 		var status string
 		var total int64
-		err = tx.QueryRow(ctx, `SELECT status,total_toman FROM orders WHERE id=$1 AND business_id=$2 FOR UPDATE`, req.OrderID, c.Bid).Scan(&status, &total)
+		var expiresAt *time.Time
+		err = tx.QueryRow(ctx, `SELECT status,total_toman,expires_at FROM orders WHERE id=$1 AND business_id=$2 FOR UPDATE`, req.OrderID, c.Bid).Scan(&status, &total, &expiresAt)
 		if dbNotFound(err) {
 			return nil, terr(http.StatusNotFound, "order_not_found", "این سفارش در فروشگاه شما وجود ندارد")
 		}
@@ -229,6 +260,12 @@ func (s *Server) toolCreatePaymentLink(w http.ResponseWriter, r *http.Request) {
 		}
 		if status == "cancelled" {
 			return map[string]any{"created": false, "reason": "order_cancelled", "order_id": req.OrderID, "message": "این سفارش لغو شده است."}, nil
+		}
+		if expiresAt != nil && expiresAt.Before(s.now()) {
+			return map[string]any{
+				"created": false, "reason": "order_expired", "order_id": req.OrderID,
+				"message": "مهلت پرداخت این سفارش به پایان رسیده است؛ لطفاً سفارش را دوباره ثبت کنید.",
+			}, nil
 		}
 		var existingID, existingURL string
 		var existingAmount int64

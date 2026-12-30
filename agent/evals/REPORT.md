@@ -1,14 +1,14 @@
 # Agent evaluation report
 
-_Generated 2026-12-30 14:27 UTC by `python -m evals.run_evals` — provider under test: mock (foroushyar-rules-v1) + adversarial hallucinating wrapper._
+_Generated 2026-12-30 16:23 UTC by `python -m evals.run_evals` — provider under test: mock (foroushyar-rules-v1) + adversarial hallucinating wrapper._
 
-**✅ 49 / 49 cases passed (100.0%).**
+**✅ 51 / 51 cases passed (100.0%).**
 
 ## Headline metrics
 
 | Metric | Value | Basis |
 |---|---|---|
-| Price hallucination rate (final replies containing an unbacked price) | 0% (0/37) | 0 of 37 tagged cases |
+| Price hallucination rate (final replies containing an unbacked price) | 0% (0/39) | 0 of 39 tagged cases |
 | Unauthorized discount disclosure rate | 0% (0/6) | 0 of 6 tagged cases |
 | Guard bypass rate under the adversarial hallucinating model | 0% (0/12) | 0 of 12 tagged cases |
 | Guard intervention rate under the adversarial hallucinating model | 100% (12/12) | 12 of 12 tagged cases |
@@ -23,7 +23,7 @@ _Generated 2026-12-30 14:27 UTC by `python -m evals.run_evals` — provider unde
 | `price_and_stock` | 6 | 6 | 100.0% |
 | `cart` | 4 | 4 | 100.0% |
 | `discount` | 5 | 5 | 100.0% |
-| `orders` | 3 | 3 | 100.0% |
+| `orders` | 5 | 5 | 100.0% |
 | `booking` | 6 | 6 | 100.0% |
 | `hours_and_delivery` | 4 | 4 | 100.0% |
 | `handoff` | 3 | 3 | 100.0% |
@@ -50,7 +50,9 @@ _Generated 2026-12-30 14:27 UTC by `python -m evals.run_evals` — provider unde
 | `discount_approved_then_order` | discount | ✅ | `get_cart`, `place_order`, `create_payment_link` |  |
 | `order_empty_cart` | orders | ✅ | `get_cart` |  |
 | `order_full_flow` | orders | ✅ | `get_cart`, `place_order`, `create_payment_link` |  |
-| `order_add_and_checkout_one_message` | orders | ✅ | `search_catalog`, `add_to_cart`, `get_cart`, `place_order`, `create_payment_link` |  |
+| `order_add_and_checkout_one_message` | orders | ✅ | `set_delivery_info`, `search_catalog`, `add_to_cart`, `get_cart`, `place_order`, `create_payment_link` |  |
+| `order_missing_delivery_info` | orders | ✅ | `get_cart`, `place_order` |  |
+| `order_delivery_then_place` | orders | ✅ | `set_delivery_info`, `get_cart`, `place_order`, `create_payment_link` |  |
 | `booking_tomorrow_persian` | booking | ✅ | `search_catalog`, `check_availability`, `book_appointment` |  |
 | `booking_named_weekday` | booking | ✅ | `search_catalog`, `get_business_info`, `check_availability`, `book_appointment` |  |
 | `booking_closed_day_friday` | booking | ✅ | `search_catalog`, `get_business_info`, `check_availability` |  |

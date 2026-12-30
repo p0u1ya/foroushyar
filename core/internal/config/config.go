@@ -43,6 +43,9 @@ type Config struct {
 	AccessTokenTTL        time.Duration
 	ToolTokenTTL          time.Duration
 	PublicRateLimitPerMin int
+	PaymentTTL            time.Duration
+	OrderSweepInterval    time.Duration
+	PaymentReconcileAfter time.Duration
 }
 
 func Load() (Config, error) {
@@ -80,6 +83,18 @@ func Load() (Config, error) {
 		AccessTokenTTL:        getDuration("ACCESS_TOKEN_TTL", 24*time.Hour),
 		ToolTokenTTL:          getDuration("TOOL_TOKEN_TTL", 10*time.Minute),
 		PublicRateLimitPerMin: getInt("PUBLIC_RATE_LIMIT_PER_MIN", 40),
+		PaymentTTL:            time.Duration(getInt("PAYMENT_TTL_MINUTES", 30)) * time.Minute,
+		OrderSweepInterval:    getDuration("ORDER_SWEEP_INTERVAL", time.Minute),
+		PaymentReconcileAfter: getDuration("PAYMENT_RECONCILE_AFTER", 10*time.Minute),
+	}
+	if c.PaymentTTL <= 0 {
+		c.PaymentTTL = 30 * time.Minute
+	}
+	if c.OrderSweepInterval <= 0 {
+		c.OrderSweepInterval = time.Minute
+	}
+	if c.PaymentReconcileAfter <= 0 {
+		c.PaymentReconcileAfter = 10 * time.Minute
 	}
 
 	if c.DatabaseURL == "" {

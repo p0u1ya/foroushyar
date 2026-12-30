@@ -1,27 +1,6 @@
 // Typed client for the Go core's owner API. The bearer token lives in
 // localStorage; a 401 clears it and broadcasts `fy:unauthorized`.
-import type {
-  AgentEvent,
-  AgentRunDetail,
-  AgentSettings,
-  AuthResponse,
-  CatalogInput,
-  CatalogItem,
-  Channel,
-  Conversation,
-  ConversationDetail,
-  ConversationStatus,
-  DiscountDecision,
-  DiscountRequest,
-  ImportResult,
-  MeResponse,
-  Message,
-  ReportsOverview,
-  RunSummary,
-  SettingsResponse,
-  Stage,
-  TeamMember,
-} from "./types";
+import type { AgentEvent, AgentRunDetail, AgentSettings, AuthResponse, CatalogInput, CatalogItem, Channel, Conversation, ConversationDetail, ConversationStatus, DiscountDecision, DiscountRequest, ImportResult, MeResponse, Message, ReportsOverview, RunSummary, SettingsResponse, Stage, TeamMember, Order } from "./types";
 
 const API_BASE = ((import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE ?? "").replace(/\/$/, "");
 const TOKEN_KEY = "fy_token";
@@ -181,6 +160,13 @@ export const api = {
     request<DiscountDecision>(`/api/discount-requests/${encodeURIComponent(id)}/approve`, { method: "POST" }),
   rejectDiscount: (id: string) =>
     request<DiscountDecision>(`/api/discount-requests/${encodeURIComponent(id)}/reject`, { method: "POST" }),
+
+  listOrders: (params: { status?: string; flagged?: string; conversation_id?: string; limit?: number } = {}) =>
+    request<{ orders: Order[]; count: number }>(`/api/orders${queryString(params)}`),
+  cancelOrder: (id: string) =>
+    request<{ ok: boolean; order: Order }>(`/api/orders/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+  fulfillOrder: (id: string) =>
+    request<{ ok: boolean; order: Order }>(`/api/orders/${encodeURIComponent(id)}/fulfill`, { method: "POST" }),
 
   listAgentRuns: (params: { conversation_id?: string; limit?: number } = {}) =>
     request<{ runs: RunSummary[]; count: number }>(`/api/agent-runs${queryString(params)}`),
