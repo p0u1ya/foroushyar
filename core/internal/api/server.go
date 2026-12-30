@@ -96,7 +96,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, rdb *redis.Client, log *slog.Log
 		cfg:      cfg,
 		pool:     pool,
 		rdb:      rdb,
-		q:        queue.NewRedis(rdb, queue.Options{Logger: log}),
+		q:        queue.NewRedis(rdb, queue.Options{Logger: log, MaxAttempts: cfg.JobMaxAttempts, BaseBackoff: cfg.JobRetryBackoff}),
 		log:      log,
 		metrics:  newMetrics(),
 		telegram: tg,

@@ -59,8 +59,17 @@ func (s *Server) StartWorkers(ctx context.Context) *sync.WaitGroup {
 	return &wg
 }
 
+// jobTimeout is the wall-clock budget for one queued job. It follows the agent
+// timeout (AGENT_TIMEOUT) so slow LLM providers are not cut off mid-run.
+func (s *Server) jobTimeout() time.Duration {
+	if s.cfg.AgentTimeout <= 0 {
+		return 10*time.Minute + 30*time.Second
+	}
+	return s.cfg.AgentTimeout + 30*time.Second
+}
+
 func (s *Server) handleJob(ctx context.Context, job queue.Job) error {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, s.jobTimeout())
 	defer cancel()
 	var err error
 	switch job.Type {
@@ -120,8 +129,10 @@ func (s *Server) claimRun(ctx context.Context, businessID, conversationID, inbou
 		}
 		return rid, reply, true, nil
 	case "processing":
-		// Reclaim a run abandoned by a crashed worker after the agent timeout window.
-		tag, err := s.pool.Exec(ctx, `UPDATE agent_runs SET attempts=attempts+1, started_at=now(), error='' WHERE id=$1 AND business_id=$2 AND status='processing' AND started_at < now() - interval '80 seconds'`, rid, businessID)
+		// Reclaim a run abandoned by a crashed worker only after the job
+		// timeout window, so a slow (but healthy) LLM call is never reclaimed.
+		tag, err := s.pool.Exec(ctx, `UPDATE agent_runs SET attempts=attempts+1, started_at=now(), error='' WHERE id=$1 AND business_id=$2 AND status='processing' AND started_at < now() - ($3 * interval '1 second')`,
+			rid, businessID, int(s.jobTimeout().Seconds()))
 		if err != nil {
 			return "", nil, false, err
 		}

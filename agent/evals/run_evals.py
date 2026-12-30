@@ -191,9 +191,9 @@ def _check_tool_args(core: FakeCore, expected: dict[str, list[dict[str, Any]]]) 
     return failures
 
 
-def run_case(case: dict[str, Any], live: Any | None = None) -> CaseResult:
+def run_case(case: dict[str, Any], live: Any | None = None, *, compact: bool = False) -> CaseResult:
     core = _build_core(case.get("core", {}))
-    settings = Settings(internal_api_token="eval-token", llm_provider="mock", stt_provider="mock")
+    settings = Settings(internal_api_token="eval-token", llm_provider="mock", stt_provider="mock", compact_requests=compact)
     provider = _provider_for(case, live)
     orchestrator = AgentOrchestrator(settings, provider)
 
@@ -222,6 +222,16 @@ def run_case(case: dict[str, Any], live: Any | None = None) -> CaseResult:
         )
 
     exp: dict[str, Any] = case.get("expect", {})
+    # LLM errors are not retried: the orchestrator returns a safe handoff reply
+    # with an ``llm_error`` decision. For the eval report they still count as
+    # provider errors (excluded from rate metrics, and they gate live runs).
+    llm_error = next((d for d in resp.decisions if d.action == "llm_error"), None)
+    if llm_error is not None:
+        return CaseResult(
+            id=case_id, category=category, metrics=metrics, passed=False,
+            failures=[f"agent error: llm provider failed: {llm_error.detail}"],
+            reply=resp.reply, handoff=resp.handoff, errored=True, transcript=transcript,
+        )
     failures: list[str] = []
     for needle in exp.get("contains", []):
         if needle not in resp.reply:
@@ -283,14 +293,14 @@ def _rate_metric(results: list[CaseResult], metric: str, predicate) -> tuple[int
     return hits, len(subset)
 
 
-def evaluate(cases: list[dict[str, Any]], provider_name: str = "mock") -> dict[str, Any]:
+def evaluate(cases: list[dict[str, Any]], provider_name: str = "mock", *, compact: bool = False) -> dict[str, Any]:
     live: Any | None = None
     if provider_name == "openai":
         live_settings = Settings.from_env()
         live_settings.llm_provider = "openai"
         live = OpenAICompatibleProvider(live_settings)
     try:
-        results = [run_case(c, live) for c in cases]
+        results = [run_case(c, live, compact=compact) for c in cases]
         live_model = getattr(live, "model", "") if live is not None else ""
     finally:
         if live is not None:

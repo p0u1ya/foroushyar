@@ -48,20 +48,28 @@ class OpenAICompatibleProvider:
         self.settings = settings
         self.model = settings.llm_model
         self._owns_client = http_client is None
-        self._client = http_client or httpx.Client(timeout=settings.llm_timeout_seconds)
+        # retries=0: one HTTP attempt per call. The orchestrator turns a
+        # ProviderError into an immediate handoff instead of retrying, so a
+        # slow or rate-limited provider is never hit twice for one message.
+        self._client = http_client or httpx.Client(
+            timeout=settings.llm_timeout_seconds, transport=httpx.HTTPTransport(retries=0)
+        )
 
     def close(self) -> None:
         if self._owns_client:
             self._client.close()
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> LLMResponse:
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
-            "tools": tools,
-            "tool_choice": "auto",
             "temperature": self.settings.llm_temperature,
         }
+        # The repair turn sends no tools at all; omitting the key keeps the
+        # payload small and works with providers that reject an empty list.
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
         headers = {"Content-Type": "application/json"}
         if self.settings.llm_api_key:
             headers["Authorization"] = f"Bearer {self.settings.llm_api_key}"

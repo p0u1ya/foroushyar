@@ -123,11 +123,13 @@ flowchart LR
 4. The agent runs the LLM loop. Every tool call goes to `http://core/internal/tools/*` with `Authorization: Bearer <tool token>`.
    The core derives the tenant **only from the token**, checks the per-run call budget and per-tenant rate limit, executes the
    tool deterministically from PostgreSQL, caches mutating calls per `(run, tool, args)` and writes a `tool_call` event.
+   An LLM provider error is **never retried**: one attempt, then an honest handoff reply (`llm_error` decision,
+   `handoff=true`), so a slow or rate-limited provider is not hit twice for the same message.
 5. The final Persian answer passes the **reply guard**. On violation: one repair attempt with the model (skipped for the
    deterministic mock), then the reply is replaced with an honest handoff message and `handoff_to_human` is called.
 6. The worker stores the reply (keyed `agent_reply:<run>` so retries cannot duplicate it), marks the conversation stage
-   (`order_placed` / `paid` / …), and delivers it through the channel adapter. Failures retry with exponential backoff up to
-   five minutes, then land in the dead-letter stream.
+   (`order_placed` / `paid` / …), and delivers it through the channel adapter. Infrastructure failures (agent service
+   unreachable, database hiccup) retry with exponential backoff, then land in the dead-letter stream and escalate to a human.
 
 ### Repository layout
 
@@ -161,22 +163,99 @@ flowchart LR
 
 ## Quick start
 
-Requirements: Docker with Compose v2. Nothing else.
+Requirements: Docker with Compose v2 and a `.env` file. Nothing else.
 
 ```bash
-cp .env.example .env        # optional — the compose defaults are dev-only and work as-is
+cp .env.example .env        # required: docker-compose.yml carries no secrets
+# edit .env: set DEMO_OWNER_PASSWORD (the demo owner's password) and, before
+# exposing anything, real secrets (see "Deployment safety" below)
 docker compose up --build
 ```
 
 | Service | URL | Notes |
 |---|---|---|
-| Owner panel | http://localhost:3000 | login `demo@foroushyar.ir` / `Demo1234!` |
-| Go core | http://localhost:8080 | `/healthz` `/readyz` `/metrics` |
-| Agent service | http://localhost:8000 | `/healthz` `/readyz` `/metrics` |
+| Owner panel | http://127.0.0.1:3000 | login `demo@foroushyar.ir` + the `DEMO_OWNER_PASSWORD` you set |
+| Go core | http://127.0.0.1:8080 | `/healthz` `/readyz` `/metrics` |
+| Agent service | http://127.0.0.1:8000 | `/healthz` `/readyz` `/metrics` |
+
+Every published port is bound to `127.0.0.1` (`BIND_HOST` in `.env`), so Postgres, Redis, the core and the agent are not
+reachable from the network unless you deliberately set `BIND_HOST=0.0.0.0`. To expose the stack (for example for a real
+Telegram webhook), put a tunnel or reverse proxy in front of the core and point `PUBLIC_BASE_URL` and
+`TELEGRAM_WEBHOOK_BASE_URL` at its HTTPS URL.
 
 On first start the core runs migrations and seeds a demo tenant (*«سالن و فروشگاه نمونه فروش‌یار»*) with a catalog, a web
 channel, five conversations (one waiting for a discount approval, one handed off, one paid, one new, one lost) so the panel
-is useful immediately. The agent starts in `mock` mode — a deterministic Persian/Finglish policy that needs no API key.
+is useful immediately. The demo owner's password comes from `DEMO_OWNER_PASSWORD` — there is no built-in default and the
+core refuses to seed without it. The agent's default in `.env.example` is **Muse** through a local OpenAI-compatible proxy
+(see [Live demo with Muse](#live-demo-with-muse-real-llm)); set `LLM_PROVIDER=mock` for the deterministic offline policy.
+
+### Deployment safety
+
+- **No secrets in `docker-compose.yml`.** `JWT_SECRET`, `TOOL_TOKEN_SECRET`, `CREDENTIALS_KEY`, `INTERNAL_API_TOKEN` and
+  `POSTGRES_PASSWORD` are required from `.env` (`${VAR:?}`), so compose refuses to start without them.
+- **Internal ports stay on localhost.** All published ports bind to `BIND_HOST`, which defaults to `127.0.0.1`.
+- **Owner-set demo password.** `DEMO_OWNER_PASSWORD` (at least 8 characters) is required when `SEED_DEMO=true`; the seed
+  never falls back to a hard-coded password and the panel shows no demo credentials.
+- **Public mode refuses samples.** With `APP_ENV` anything other than `development` the core rejects the sample secrets
+  from `.env.example` (`dev-only` / `change-me` markers), requires 32+ character `JWT_SECRET`, `TOOL_TOKEN_SECRET` and
+  `CREDENTIALS_KEY` plus a 24+ character `INTERNAL_API_TOKEN`, and still refuses `SEED_DEMO` and `PAYMENT_PROVIDER=test`;
+  the agent refuses `LLM_PROVIDER=mock` and `STT_PROVIDER=mock`. `go test ./internal/config/` covers these rules.
+
+### Live demo with Muse (real LLM)
+
+For testing and demos ForoushYar uses **Muse** served by a local OpenAI-compatible proxy on the host (port 8317). No code
+changes are needed: `.env.example` already carries this setup and `docker-compose.yml` passes it through.
+
+```dotenv
+LLM_PROVIDER=openai
+LLM_BASE_URL=http://host.docker.internal:8317/v1   # use http://127.0.0.1:8317/v1 when the agent runs on the host
+LLM_MODEL=muse
+LLM_API_KEY=anything
+LLM_TIMEOUT_SECONDS=300
+LLM_COMPACT_REQUESTS=true        # demo/test only — see below; false for production
+AGENT_TIMEOUT=600s
+JOB_MAX_ATTEMPTS=2
+JOB_RETRY_BACKOFF=30s
+```
+
+- `docker-compose.yml` adds `extra_hosts: ["host.docker.internal:host-gateway"]` to the agent, so the container reaches
+  the host proxy on Linux as well as Docker Desktop.
+- Muse answers in 15–120 s per call. The agent's HTTP timeout is 300 s (`LLM_TIMEOUT_SECONDS`), the core waits up to
+  `AGENT_TIMEOUT` (600 s) for one run, the stale-run reclaim window follows the agent timeout, and the HTTP client does
+  one attempt per call (`retries=0`). An LLM error is never retried: the agent hands the conversation to a human after
+  one attempt (`llm_error` decision), so the proxy is not hit again. `JOB_MAX_ATTEMPTS=2` / `JOB_RETRY_BACKOFF=30s` only
+  cover infrastructure failures (agent service or database unreachable).
+- Tool calling stays enabled: the proxy returns standard OpenAI `tool_calls` and the deterministic reply guard runs on
+  the final answer exactly as it does with the mock policy.
+- **Compact requests are demo/test only (`LLM_COMPACT_REQUESTS=true`, the default in `.env.example`).** The local Muse
+  proxy hits flood limits on large requests, so in this mode every LLM request is kept under 8 KB:
+  - system prompt compressed to the essentials (golden rules, discount-pending wording and handoff rule preserved):
+    2.6 KB instead of 4.6 KB;
+  - only the tools relevant to the current step are sent, with one-line descriptions (e.g. a price question sends
+    `search_catalog`, `get_catalog_item`, `handoff_to_human` — 3 schemas instead of 15, ~0.9 KB instead of 7.8 KB).
+    Later steps narrow to what the flow still needs, driven by the tools that already succeeded
+    (`set_delivery_info` → order tools, `check_availability` → `book_appointment`, `place_order` →
+    `set_delivery_info` + `create_payment_link`, a finished flow → `handoff_to_human` only);
+  - conversation history is trimmed to the last 4 messages (180 chars each) plus a one-line summary of older ones.
+  With a 20-message history a price question drops from ~24.7 KB (production) to ~5.5 KB, and across the 56 published
+  eval cases (212 LLM calls, including a full add-to-cart → order → payment-link run) the largest compact request is
+  7.7 KB with an average of 4.5 KB. The guard-repair turn sends no tools at all. **In production leave it `false` (the
+  default):** the agent then sends the full 15-rule prompt, all 15 tools with full descriptions and the full history
+  window, exactly as before.
+
+Two checks, each recording its result as JSON:
+
+```bash
+# 1) real model through the real agent loop (no Docker or database; reads LLM_* from .env)
+python scripts/live_agent_check.py     # -> live-agent-check-record.json
+
+# 2) the running stack: one Persian price question through web chat, then verifies that the
+#    reply quotes the catalog price read from the owner API and the run log shows search_catalog
+LIVE_PASSWORD="$DEMO_OWNER_PASSWORD" python scripts/live_check.py   # -> live-check-record.json
+```
+
+For the real-customer path, connect a Telegram bot in *تنظیمات → کانال‌ها*, point `TELEGRAM_WEBHOOK_BASE_URL` at a public
+HTTPS tunnel, send a Persian message to the bot, and watch the conversation appear in the inbox and the run in *لاگ عامل*.
 
 **Try the agent without Telegram** — open a terminal:
 
@@ -198,18 +277,11 @@ Or embed the widget on any page:
 then click *ثبت وبهوک*. For a real bot the webhook base must be public HTTPS: set `TELEGRAM_WEBHOOK_BASE_URL` (a tunnel or
 your domain) and `PUBLIC_BASE_URL` in `.env`. Each business has its own bot, its own token, and its own webhook secret.
 
-**Use a real LLM** — set in `.env` and restart the agent:
-
-```dotenv
-LLM_PROVIDER=openai
-LLM_BASE_URL=https://api.openai.com/v1     # or OpenRouter / Aval AI / Ollama
-LLM_API_KEY=sk-...
-LLM_MODEL=gpt-4o-mini
-STT_PROVIDER=openai                        # optional: voice notes (Whisper-compatible)
-STT_API_KEY=sk-...
-```
-
-The reply guard, fail-closed handoff and discount gate stay active regardless of the provider.
+**Use a real LLM** — the default `.env.example` points at Muse on the host (see
+[Live demo with Muse](#live-demo-with-muse-real-llm)). Any other OpenAI-compatible endpoint works the same way: set
+`LLM_BASE_URL` (OpenAI, OpenRouter, Aval AI, Ollama, …), `LLM_API_KEY` and `LLM_MODEL`; add `STT_PROVIDER=openai` and
+`STT_API_KEY` for voice notes. The reply guard, fail-closed handoff and discount gate stay active regardless of the
+provider.
 
 **Test payments** — the default `PAYMENT_PROVIDER=test` serves a hosted page at `/pay/{paymentID}` with a "pay" button.
 For Zarinpal set `PAYMENT_PROVIDER=zarinpal`, `ZARINPAL_MERCHANT_ID`, and a publicly reachable `ZARINPAL_CALLBACK_URL`.
@@ -221,14 +293,16 @@ You need PostgreSQL 16 with pgvector and Redis 7 reachable from your machine.
 ```bash
 # 1) core — reads .env from core/ or the repo root
 cp .env.example .env
-# edit .env: DATABASE_URL=...@localhost:5432/..., REDIS_URL=redis://localhost:6379/0,
-#            AGENT_SERVICE_URL=http://localhost:8000
+# edit .env: DEMO_OWNER_PASSWORD=..., DATABASE_URL=...@localhost:5432/...,
+#            REDIS_URL=redis://localhost:6379/0, AGENT_SERVICE_URL=http://localhost:8000
 cd core && go run ./cmd/server
 
-# 2) agent (new terminal) — reads process environment only
+# 2) agent (new terminal) — reads process environment only; on the host the
+#    Muse proxy is at 127.0.0.1:8317 (or set LLM_PROVIDER=mock to go offline)
 cd agent && python -m pip install -r requirements.txt
 INTERNAL_API_TOKEN='dev-only-internal-token-change-me-before-prod' \
-CORE_BASE_URL='http://localhost:8080' LLM_PROVIDER=mock STT_PROVIDER=none \
+CORE_BASE_URL='http://localhost:8080' LLM_PROVIDER=openai LLM_BASE_URL='http://127.0.0.1:8317/v1' \
+LLM_MODEL=muse LLM_API_KEY=anything LLM_TIMEOUT_SECONDS=300 \
   uvicorn app.main:app --port 8000
 
 # 3) panel (new terminal) — Vite proxies /api to localhost:8080
@@ -340,13 +414,15 @@ reproducible without an API key. A real model will produce different drafts, and
 |---|---|---|---|
 | Go unit tests | `cd core && go test ./...` | 27 tests (9 packages) | auth & token confusion, crypto, Jalali conversion, embeddings, queue retry/DLQ, payment adapters, Telegram adapter, booking slot generation, calendar parsing, phone normalisation & delivery validation, reminder text & date parsing, **Go↔Python contract fixtures** |
 | Go integration tests | `cd core && TEST_DATABASE_URL=... go test -tags=integration ./internal/api/` | 6 tests | **cross-tenant isolation** on catalog/conversations/channels/reports, **tool-token auth & tenant scoping**, booking **idempotency and race safety**, web-chat **deduplication**, **order lifecycle** (delivery required, expiry restores stock, late payment re-takes or flags, cancel/fulfil, cross-tenant order access), **appointments & notifications** (owner list/cancel/complete, customer list/cancel tools, reminder sweeps, Telegram linking, webhook + Telegram notifications, dedupe) — against real PostgreSQL + pgvector |
-| Python agent | `cd agent && python -m pytest` | 97 tests | guard rules (including Persian number words and delivery promises), tool client, orchestrator (fail-closed, repair, loop budget), mock policy flows (delivery details, appointment list/cancel), OpenAI-compatible provider, STT, FastAPI routes, **contract fixtures**, **eval regression gate** |
+| Python agent | `cd agent && python -m pytest` | 128 tests | guard rules (including Persian number words and delivery promises), tool client, orchestrator (fail-closed, repair, loop budget, one-attempt LLM failure handoff, compact mode request budget < 8 KB), compact tool routing (per-intent tool subsets, step-by-step narrowing, caps), mock policy flows (delivery details, appointment list/cancel), OpenAI-compatible provider, STT, FastAPI routes, **contract fixtures**, **eval regression gate (full and compact mode)** |
 | Agent evals | `cd agent && python -m evals.run_evals` | 56 cases | metrics above |
 | Live model evals | `cd agent && LLM_API_KEY=... python -m evals.run_evals --provider openai` | 56 cases | same dataset and adversarial wrappers against a real model; manual **Live model evals** workflow |
 | End-to-end smoke | `python3 scripts/smoke.py` | 6 turns | one real conversation through the running stack: web chat → queue → worker → agent → tools → reply; price quote, completed run with `search_catalog` in its events, an above-cap discount that stays pending and undisclosed, then add-to-cart → order refused without delivery details → delivery saved → order placed with a payment link → stock reserved → owner cancels and stock returns |
 | Panel | `cd panel && npm run typecheck && npm test` | 33 tests | Persian formatting (digits, Toman, Jalali), i18n key completeness (static scan of every `t("…")` call), order status labels, Tehran week helpers (Saturday start, Jalali day labels, grouping), embed snippets, CSV template |
 | Contract | CI job `contract` | 58 paths / 65 operations | OpenAPI parses, no dangling `$ref`, every operation has responses |
-| Docker smoke | CI job `docker` | — | `docker compose build`, `/healthz`, `/readyz`, panel HTML, then `scripts/smoke.py` |
+| Real-LLM agent check | `python scripts/live_agent_check.py` | 1 turn | Muse (or any OpenAI-compatible model) through the real orchestrator + guard against the in-memory tool contract: `search_catalog` called, reply quotes the catalog price, request sizes and tool names recorded per LLM call (compact mode must stay under 8 KB); JSON record |
+| Live stack check | `python scripts/live_check.py` | 1 turn | running stack with a real model: Persian price question via web chat → reply quotes the real catalog price and the run log shows `search_catalog`; JSON record |
+| Docker smoke | CI job `docker` | — | prepares `.env` from the sample, `docker compose build`, `/healthz`, `/readyz`, panel HTML, then `scripts/smoke.py` with the CI demo password |
 
 The integration tests are compiled in every `go vet -tags=integration ./...` but skip unless `TEST_DATABASE_URL` is set. CI
 runs them against a `pgvector/pgvector:pg16` service container.
@@ -372,6 +448,7 @@ every variable. The important ones:
 | `TELEGRAM_WEBHOOK_BASE_URL`, `TELEGRAM_VALIDATE` | core | Public HTTPS base for webhooks; `getMe` verification of bot tokens |
 | `SEED_DEMO` | core | Demo tenant on first start (refused in production) |
 | `LLM_PROVIDER`, `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | agent | `mock` or any OpenAI-compatible endpoint |
+| `LLM_COMPACT_REQUESTS` | agent | **Demo/test only** (`true` in `.env.example`): shrink every LLM request under 8 KB — compact prompt, only the tools relevant to the current step, last 4 history messages + summary, one-line tool descriptions. Default `false` = production (full prompt, all 15 tools, full history) |
 | `STT_PROVIDER`, `STT_API_KEY`, `STT_MODEL` | agent | `none`, `openai` (Whisper-compatible) or `mock` |
 | `VITE_API_BASE` | panel | Empty = same-origin behind nginx |
 
@@ -390,8 +467,11 @@ every variable. The important ones:
 - **Bot tokens are encrypted at rest** (AES-256-GCM, key derived from `CREDENTIALS_KEY`) and never returned by the API.
 - **Webhooks** require the per-channel Telegram secret token; updates are deduplicated by `update_id`.
 - **Public endpoints** (web chat) are rate-limited per channel/IP and idempotent via `client_message_id`.
-- **Secrets in production**: the core refuses `SEED_DEMO`, `PAYMENT_PROVIDER=test`; the agent refuses `LLM_PROVIDER=mock`
-  and `STT_PROVIDER=mock` when `APP_ENV=production`.
+- **Secrets in production**: the core refuses `SEED_DEMO`, `PAYMENT_PROVIDER=test`, sample/placeholder secrets
+  (`dev-only` / `change-me` markers) and secrets shorter than 32 characters; the agent refuses `LLM_PROVIDER=mock` and
+  `STT_PROVIDER=mock` when `APP_ENV` is not `development`.
+- **Deployment surface**: compose publishes every port on `127.0.0.1` by default (`BIND_HOST`), requires its secrets
+  from `.env` instead of inline defaults, and seeds the demo owner only with an operator-chosen `DEMO_OWNER_PASSWORD`.
 
 ---
 
@@ -457,6 +537,25 @@ detail, Zarinpal pending-payment reconciliation, and an end-to-end smoke that dr
 notifications: Telegram linking through the business bot (`/start <code>`), a JSON webhook sink, notifications for
 orders, payments, flagged late payments, appointments, handoffs, pending discounts and dead-letter escalations —
 duplicated per event and rate-limited.
+
+**Live-demo phase — deployment safety and Muse.** All published compose ports bind to `127.0.0.1` (`BIND_HOST`);
+`docker-compose.yml` carries no secrets (`${VAR:?}` requires them from `.env`); the demo owner password is operator-set
+(`DEMO_OWNER_PASSWORD`, the seed refuses without it) and no demo credentials are shown in the panel; public mode
+(`APP_ENV` other than `development`) rejects placeholder or short secrets. The agent defaults to Muse through a local
+OpenAI-compatible proxy (`http://host.docker.internal:8317/v1`, `LLM_MODEL=muse`, `extra_hosts` for Linux) with a 300 s
+LLM timeout, a 600 s agent/job budget, 2 retries spaced 30 s and a reclaim window tied to the agent timeout; tool calling
+stays enabled. `scripts/live_agent_check.py` (real model through the real agent loop) and `scripts/live_check.py` (whole
+stack, web chat price question) record their results as JSON.
+
+**Demo-only request shrinking.** The local Muse proxy hit flood limits on large requests, so `LLM_COMPACT_REQUESTS=true`
+(a demo/test setting, off by default) shrinks every LLM request under 8 KB: the system prompt is compressed to the
+essentials (2.6 KB), `app/tool_router.py` sends only the tools relevant to the current step with one-line descriptions
+(2–9 schemas at the first step, narrowing to `handoff_to_human` alone as the flow finishes), and history is trimmed to
+the last 4 messages plus a one-line summary. Production keeps the full prompt, all 15 tools with full descriptions and
+the full history window. Independently of the mode, LLM provider errors are never retried: the agent hands off after one
+attempt (`llm_error` decision, HTTP 200 with `handoff=true`) instead of returning 503 and letting the queue re-run the
+message. Verified against the real Muse proxy: `scripts/live_agent_check.py` answered the Persian price question via
+`search_catalog` with requests of 3.6 KB and 4.3 KB (previously ~12.5 KB before history).
 
 ---
 

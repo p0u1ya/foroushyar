@@ -14,12 +14,12 @@ import (
 	"github.com/foroushyar/foroushyar/core/internal/jalali"
 )
 
-// Demo credentials are intentionally public and only created when SEED_DEMO=true.
+// Demo tenant identifiers. The owner password is never hard-coded: it comes
+// from DEMO_OWNER_PASSWORD and the seed is only created when SEED_DEMO=true.
 const (
-	DemoEmail    = "demo@foroushyar.ir"
-	DemoPassword = "Demo1234!"
-	DemoSlug     = "foroushyar-demo"
-	DemoWebKey   = "web_demo_foroushyar"
+	DemoEmail  = "demo@foroushyar.ir"
+	DemoSlug   = "foroushyar-demo"
+	DemoWebKey = "web_demo_foroushyar"
 )
 
 type seedItem struct {
@@ -40,7 +40,7 @@ func (s *Server) SeedDemo(ctx context.Context) error {
 	if exists {
 		return nil
 	}
-	hash, err := auth.HashPassword(DemoPassword)
+	hash, err := auth.HashPassword(s.cfg.DemoOwnerPassword)
 	if err != nil {
 		return err
 	}

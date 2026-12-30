@@ -3,6 +3,15 @@
 The agent can only touch business data through these tools. Each tool maps to
 one authenticated, rate-limited, logged and (for mutations) idempotent core
 endpoint under /internal/tools.
+
+Two schema sets exist:
+
+* ``TOOL_SPECS_FULL`` (the default, used in production) — detailed descriptions
+  for strong models, all 15 tools sent on every call;
+* ``TOOL_SPECS_COMPACT`` — one-line descriptions, used only when
+  ``LLM_COMPACT_REQUESTS=true`` (the live demo through the local Muse proxy,
+  where large requests hit flood limits). ``app.tool_router`` sends only the
+  few compact tools relevant to the current step.
 """
 from __future__ import annotations
 
@@ -25,7 +34,7 @@ def _fn(name: str, description: str, properties: dict[str, Any], required: list[
     }
 
 
-TOOL_SPECS: list[dict[str, Any]] = [
+TOOL_SPECS_FULL: list[dict[str, Any]] = [
     _fn(
         "get_business_info",
         "Return the business profile, agent tone, discount cap, working hours, delivery policy, canned replies, and the current Tehran date/time in Gregorian and Jalali. Call this before answering questions about hours, delivery or policies.",
@@ -137,7 +146,86 @@ TOOL_SPECS: list[dict[str, Any]] = [
     ),
 ]
 
-TOOL_NAMES = {t["function"]["name"] for t in TOOL_SPECS}
+
+# --- compact schemas (demo-only, LLM_COMPACT_REQUESTS=true) ------------------
+
+
+def _cfn(name: str, description: str, properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": required or [],
+            },
+        },
+    }
+
+
+def _s(description: str | None = None) -> dict[str, Any]:
+    return {"type": "string", "description": description} if description else {"type": "string"}
+
+
+def _i() -> dict[str, Any]:
+    return {"type": "integer"}
+
+
+TOOL_SPECS_COMPACT: list[dict[str, Any]] = [
+    _cfn("get_business_info", "Business profile, hours, delivery policy and today's date.", {}),
+    _cfn(
+        "search_catalog",
+        "Search active products/services; exact prices and stock.",
+        {"query": _s("Persian query"), "kind": {"type": "string", "enum": ["product", "service"]}, "limit": _i()},
+        ["query"],
+    ),
+    _cfn("get_catalog_item", "Exact current price and stock of one catalog item.", {"item_id": _s()}, ["item_id"]),
+    _cfn("get_cart", "Open cart with items, approved discount and exact totals.", {}),
+    _cfn("add_to_cart", "Add a product to the open cart.", {"item_id": _s(), "quantity": _i()}, ["item_id", "quantity"]),
+    _cfn("remove_from_cart", "Remove a product line from the open cart.", {"item_id": _s()}, ["item_id"]),
+    _cfn("place_order", "Create an order from the open cart using DB prices.", {}),
+    _cfn("create_payment_link", "Payment link for an unpaid order (latest pending if omitted).", {"order_id": _s()}),
+    _cfn(
+        "check_availability",
+        "Open appointment slots for a service on a date.",
+        {"service_id": _s(), "date": _s("today, tomorrow, YYYY-MM-DD or Jalali YYYY/MM/DD")},
+        ["service_id"],
+    ),
+    _cfn(
+        "book_appointment",
+        "Book a slot returned by check_availability.",
+        {"service_id": _s(), "start_iso": _s("start_iso from check_availability")},
+        ["service_id", "start_iso"],
+    ),
+    _cfn("get_my_appointments", "List the customer's upcoming booked appointments.", {}),
+    _cfn("cancel_appointment", "Cancel one of the customer's booked appointments.", {"appointment_id": _s()}, ["appointment_id"]),
+    _cfn(
+        "request_discount",
+        "Request a discount percent; above the cap it becomes pending_approval.",
+        {"percent": _i(), "reason": _s()},
+        ["percent", "reason"],
+    ),
+    _cfn(
+        "set_delivery_info",
+        "Save recipient name, phone, city and address for a physical order.",
+        {"recipient_name": _s(), "phone": _s(), "city": _s(), "address": _s()},
+        ["recipient_name", "phone", "address"],
+    ),
+    _cfn(
+        "handoff_to_human",
+        "Hand off to a human operator with a complete Persian summary.",
+        {"reason": _s(), "summary": _s()},
+        ["reason", "summary"],
+    ),
+]
+
+# Production default: all tools with full descriptions.
+TOOL_SPECS = TOOL_SPECS_FULL
+TOOL_NAMES = {t["function"]["name"] for t in TOOL_SPECS_FULL}
+COMPACT_TOOL_NAMES = {t["function"]["name"] for t in TOOL_SPECS_COMPACT}
+assert TOOL_NAMES == COMPACT_TOOL_NAMES, "full and compact tool schemas drifted"
 
 # (HTTP method, path relative to /internal/tools)
 TOOL_ROUTES: dict[str, tuple[str, str]] = {

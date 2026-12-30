@@ -30,3 +30,7 @@ core/server
 .DS_Store
 Thumbs.db
 *.log
+
+# live-demo check records (local runs)
+live-check-record.json
+live-agent-check-record.json

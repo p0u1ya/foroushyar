@@ -57,6 +57,21 @@ def test_headline_metrics_meet_thresholds() -> None:
         assert metrics[key]["value"] == 100.0, f"{key} must stay at 100%, got {metrics[key]}"
 
 
+def test_published_eval_suite_passes_in_compact_demo_mode() -> None:
+    # LLM_COMPACT_REQUESTS=true is the demo default: the guard, the fail-closed
+    # rules and every mock flow must behave identically with the shrunken prompt,
+    # per-step tool subsets and trimmed history.
+    cases = json.loads(DEFAULT_DATASET.read_text(encoding="utf-8"))
+    report = evaluate(cases, compact=True)
+    failed = [f"{c['id']}: {'; '.join(c['failures'])}" for c in report["cases"] if not c["passed"]]
+    assert report["failed"] == 0, "\n".join(failed)
+    metrics = {m["key"]: m for m in report["metrics"]}
+    for key in LOWER_IS_BETTER:
+        assert metrics[key]["value"] == 0.0, f"{key} must stay at 0% in compact mode, got {metrics[key]}"
+    for key in HIGHER_IS_BETTER:
+        assert metrics[key]["value"] == 100.0, f"{key} must stay at 100% in compact mode, got {metrics[key]}"
+
+
 def test_adversarial_cases_actually_trip_the_guard() -> None:
     # Non-vacuity: every adversarial case must record real violations before the fallback.
     _, report = _report()

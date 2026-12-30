@@ -113,7 +113,6 @@ export default function Login() {
             </button>
           </form>
 
-          {mode === "login" ? <div className="demo-hint">{t("demo_hint")}</div> : null}
         </div>
       </div>
     </div>

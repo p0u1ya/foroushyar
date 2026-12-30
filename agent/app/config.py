@@ -20,7 +20,7 @@ class Settings:
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
-    llm_timeout_seconds: float = 45.0
+    llm_timeout_seconds: float = 300.0  # Muse-style providers can take 15-120s per call
     llm_temperature: float = 0.2
     stt_provider: str = "none"  # none | openai | mock
     stt_base_url: str = "https://api.openai.com/v1"
@@ -30,6 +30,11 @@ class Settings:
     max_tool_calls: int = 24
     max_reply_chars: int = 4000
     tool_timeout_seconds: float = 15.0
+    # Demo/test only: shrink every LLM request (compact prompt, only the tools
+    # relevant to the current step, last few history messages + short summary,
+    # one-line tool descriptions). Off by default so production keeps the full
+    # prompt, all tools and the full history window.
+    compact_requests: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -49,7 +54,7 @@ class Settings:
             llm_base_url=os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
             llm_api_key=api_key,
             llm_model=os.getenv("LLM_MODEL", "gpt-4o-mini"),
-            llm_timeout_seconds=float(os.getenv("LLM_TIMEOUT_SECONDS", "45")),
+            llm_timeout_seconds=float(os.getenv("LLM_TIMEOUT_SECONDS", "300")),
             llm_temperature=float(os.getenv("LLM_TEMPERATURE", "0.2")),
             stt_provider=stt_provider,
             stt_base_url=os.getenv("STT_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
@@ -59,6 +64,7 @@ class Settings:
             max_tool_calls=int(os.getenv("MAX_TOOL_CALLS", "24")),
             max_reply_chars=int(os.getenv("MAX_REPLY_CHARS", "4000")),
             tool_timeout_seconds=float(os.getenv("TOOL_TIMEOUT_SECONDS", "15")),
+            compact_requests=_env_bool("LLM_COMPACT_REQUESTS", False),
         )
 
     def validate(self) -> None:

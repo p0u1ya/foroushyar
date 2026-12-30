@@ -34,9 +34,12 @@ type Config struct {
 	TelegramValidate      bool
 	CORSOrigins           []string
 	SeedDemo              bool
+	DemoOwnerPassword     string
 	MaxToolCallsPerRun    int
 	ToolRateLimitPerMin   int
 	AgentTimeout          time.Duration
+	JobMaxAttempts        int
+	JobRetryBackoff       time.Duration
 	WorkerConcurrency     int
 	FollowUpInterval      time.Duration
 	MaxAgentHistory       int
@@ -75,9 +78,12 @@ func Load() (Config, error) {
 		TelegramValidate:      getBool("TELEGRAM_VALIDATE", true),
 		CORSOrigins:           splitCSV(get("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173")),
 		SeedDemo:              getBool("SEED_DEMO", false),
+		DemoOwnerPassword:     os.Getenv("DEMO_OWNER_PASSWORD"),
 		MaxToolCallsPerRun:    getInt("MAX_TOOL_CALLS_PER_RUN", 30),
 		ToolRateLimitPerMin:   getInt("TOOL_RATE_LIMIT_PER_MIN", 240),
-		AgentTimeout:          getDuration("AGENT_TIMEOUT", 75*time.Second),
+		AgentTimeout:          getDuration("AGENT_TIMEOUT", 10*time.Minute),
+		JobMaxAttempts:        getInt("JOB_MAX_ATTEMPTS", 2),
+		JobRetryBackoff:       getDuration("JOB_RETRY_BACKOFF", 30*time.Second),
 		WorkerConcurrency:     getInt("WORKER_CONCURRENCY", 2),
 		FollowUpInterval:      getDuration("FOLLOWUP_INTERVAL", 5*time.Minute),
 		MaxAgentHistory:       getInt("MAX_AGENT_HISTORY", 20),
@@ -100,6 +106,15 @@ func Load() (Config, error) {
 	}
 	if c.PaymentReconcileAfter <= 0 {
 		c.PaymentReconcileAfter = 10 * time.Minute
+	}
+	if c.AgentTimeout <= 0 {
+		c.AgentTimeout = 10 * time.Minute
+	}
+	if c.JobMaxAttempts <= 0 {
+		c.JobMaxAttempts = 2
+	}
+	if c.JobRetryBackoff <= 0 {
+		c.JobRetryBackoff = 30 * time.Second
 	}
 
 	if c.DatabaseURL == "" {
@@ -126,6 +141,30 @@ func Load() (Config, error) {
 	if c.PaymentProvider == "zarinpal" && c.ZarinpalMerchantID == "" {
 		return c, errors.New("ZARINPAL_MERCHANT_ID is required when PAYMENT_PROVIDER=zarinpal")
 	}
+	if c.SeedDemo && len([]rune(c.DemoOwnerPassword)) < 8 {
+		return c, errors.New("DEMO_OWNER_PASSWORD (at least 8 characters) is required when SEED_DEMO=true")
+	}
+	if c.Env != "development" {
+		// Public / production mode: never run with the sample secrets that
+		// ship in .env.example and docker-compose.
+		secrets := map[string]string{
+			"JWT_SECRET":         c.JWTSecret,
+			"TOOL_TOKEN_SECRET":  c.ToolTokenSecret,
+			"CREDENTIALS_KEY":    c.CredentialsKey,
+			"INTERNAL_API_TOKEN": c.InternalAPIToken,
+		}
+		for name, value := range secrets {
+			if looksLikePlaceholder(value) {
+				return c, fmt.Errorf("%s still contains a sample/placeholder value; set a real secret when APP_ENV=%s", name, c.Env)
+			}
+			if name != "INTERNAL_API_TOKEN" && len(value) < 32 {
+				return c, fmt.Errorf("%s must be at least 32 characters when APP_ENV=%s", name, c.Env)
+			}
+			if name == "INTERNAL_API_TOKEN" && len(value) < 24 {
+				return c, fmt.Errorf("%s must be at least 24 characters when APP_ENV=%s", name, c.Env)
+			}
+		}
+	}
 	if c.Env == "production" {
 		if c.SeedDemo {
 			return c, errors.New("SEED_DEMO must be disabled in production")
@@ -135,6 +174,18 @@ func Load() (Config, error) {
 		}
 	}
 	return c, nil
+}
+
+// looksLikePlaceholder reports whether a secret still looks like one of the
+// sample values shipped in .env.example / docker-compose.
+func looksLikePlaceholder(v string) bool {
+	l := strings.ToLower(v)
+	for _, marker := range []string{"dev-only", "change-me", "changeme", "change_me", "replace-me", "replaceme", "your-secret", "example"} {
+		if strings.Contains(l, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c Config) IsProduction() bool { return c.Env == "production" }

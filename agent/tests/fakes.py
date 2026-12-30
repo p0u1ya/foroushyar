@@ -383,9 +383,11 @@ class ScriptedProvider:
         self._responses = list(responses)
         self._index = 0
         self.calls: list[list[dict[str, Any]]] = []
+        self.tools_seen: list[list[str]] = []
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> LLMResponse:
         self.calls.append([dict(m) for m in messages])
+        self.tools_seen.append([t["function"]["name"] for t in tools])
         idx = min(self._index, len(self._responses) - 1)
         self._index += 1
         item = self._responses[idx]

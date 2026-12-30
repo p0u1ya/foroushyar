@@ -2,15 +2,18 @@ import pytest
 
 from app.config import Settings
 from app.orchestrator import (
+    MAX_REQUEST_BYTES,
     SAFE_GUARD_REPLY,
+    SAFE_LLM_FAILURE_REPLY,
     SAFE_LOOP_REPLY,
     SAFE_TOOL_FAILURE_REPLY,
     AgentOrchestrator,
-    AgentUnavailable,
     build_system_prompt,
+    payload_bytes,
 )
 from app.providers import ProviderError
-from app.schemas import AgentSettings, RunRequest
+from app.schemas import AgentSettings, HistoryMessage, RunRequest
+from app.tool_specs import TOOL_SPECS, TOOL_SPECS_COMPACT
 from tests.fakes import FakeCore, ScriptedProvider, call, final
 
 
@@ -162,10 +165,46 @@ def test_empty_model_reply_escalates(settings):
     assert core.called("handoff_to_human")[0]["reason"] == "empty_model_reply"
 
 
-def test_provider_failure_raises_agent_unavailable(settings):
+def test_provider_failure_hands_off_after_one_attempt(settings):
     provider = ScriptedProvider([ProviderError("llm returned HTTP 503")])
-    with pytest.raises(AgentUnavailable):
-        make_orch(settings, provider).run(make_req("سلام"), FakeCore())
+    core = FakeCore()
+    resp = make_orch(settings, provider).run(make_req("قیمت کرم آبرسان چنده؟"), core)
+    assert resp.reply == SAFE_LLM_FAILURE_REPLY
+    assert resp.handoff is True
+    assert resp.guard_violations == []
+    assert "llm_error" in decision_actions(resp)
+    assert "auto_handoff" in decision_actions(resp)
+    handoffs = core.called("handoff_to_human")
+    assert len(handoffs) == 1 and handoffs[0]["reason"].startswith("llm_error:")
+    # One attempt only: the provider is never called a second time.
+    assert len(provider.calls) == 1
+    assert "tool_call" not in decision_actions(resp)
+
+
+def test_provider_failure_mid_loop_hands_off_without_retry(settings):
+    core = FakeCore()
+    provider = ScriptedProvider(
+        [call("search_catalog", query="کرم آبرسان", limit=3), ProviderError("llm request timed out")]
+    )
+    resp = make_orch(settings, provider).run(make_req("قیمت کرم آبرسان چنده؟"), core)
+    assert resp.reply == SAFE_LLM_FAILURE_REPLY
+    assert resp.handoff is True
+    assert decision_actions(resp) == ["tool_call", "llm_error", "auto_handoff"]
+    assert len(provider.calls) == 2  # step 1 + step 2, no retry of the failed call
+    assert len(core.called("handoff_to_human")) == 1
+
+
+def test_provider_failure_during_repair_falls_back_to_safe_handoff(settings):
+    core = FakeCore()
+    provider = ScriptedProvider(
+        [final("قیمت این محصول ۹۹۹٬۰۰۰ تومان است."), ProviderError("llm returned HTTP 429")]
+    )
+    resp = make_orch(settings, provider).run(make_req("قیمت کرم چنده؟"), core)
+    assert resp.reply == SAFE_GUARD_REPLY
+    assert resp.handoff is True
+    assert "guard_fallback" in decision_actions(resp)
+    assert len(provider.calls) == 2  # the failed repair is not retried
+    assert len(core.called("handoff_to_human")) == 1
 
 
 def test_custom_guard_can_be_injected(settings):
@@ -186,3 +225,134 @@ def test_system_prompt_states_the_golden_rule_and_settings():
     assert "۱۰٪" in prompt
     assert "request_discount" in prompt
     assert "handoff_to_human" in prompt
+
+
+# --- compact mode (demo/test only: LLM_COMPACT_REQUESTS=true) ---------------
+
+
+def compact_settings(settings):
+    settings.compact_requests = True
+    return settings
+
+
+def test_production_mode_sends_full_prompt_all_tools_and_full_history(settings):
+    core = FakeCore()
+    history = [HistoryMessage(role="user" if i % 2 == 0 else "assistant", content=f"پیام شماره {i} " + "متن " * 40) for i in range(12)]
+    req = make_req("قیمت کرم آبرسان چنده؟").model_copy(update={"history": history})
+    provider = ScriptedProvider([call("search_catalog", query="کرم آبرسان", limit=3), final("باشه")])
+    make_orch(settings, provider).run(req, core)
+    # Full prompt (15 rules, discount cap), all 15 full tool schemas, all 12 history messages.
+    assert "۱۵)" in provider.calls[0][0]["content"] and "۱۰٪" in provider.calls[0][0]["content"]
+    assert provider.tools_seen[0] == [t["function"]["name"] for t in TOOL_SPECS]
+    assert len(provider.tools_seen[0]) == 15
+    history_msgs = [m for m in provider.calls[0] if m["role"] in ("user", "assistant")][:-1]
+    assert len(history_msgs) == 12
+    assert "خلاصه گفتگوی قبل" not in provider.calls[0][0]["content"]
+
+
+def test_compact_mode_keeps_requests_under_the_budget(settings):
+    core = FakeCore()
+    history = [HistoryMessage(role="user" if i % 2 == 0 else "assistant", content=f"پیام شماره {i} " + "متن طولانی " * 40) for i in range(20)]
+    req = make_req("سلام، قیمت کرم آبرسان صورت چنده؟").model_copy(update={"history": history})
+    provider = ScriptedProvider(
+        [
+            call("search_catalog", query="کرم آبرسان صورت", kind="product", limit=3),
+            final("کرم آبرسان صورت: ۲۸۵٬۰۰۰ تومان — ۱۲ عدد موجود است."),
+        ]
+    )
+    resp = make_orch(compact_settings(settings), provider).run(req, core)
+    assert resp.reply == "کرم آبرسان صورت: ۲۸۵٬۰۰۰ تومان — ۱۲ عدد موجود است."
+    assert resp.handoff is False
+    # system + last 4 history messages + current user message
+    first = provider.calls[0]
+    assert len(first) == 6
+    assert "خلاصه گفتگوی قبل" in first[0]["content"]
+    assert "۱۰٪" not in first[0]["content"]  # compact prompt drops the cap line
+    assert "هرگز نقض نکن" in first[0]["content"]
+    for m in first[1:-1]:
+        assert len(m["content"]) <= 180
+    # Only the tools relevant to a price question are sent, in compact form.
+    assert provider.tools_seen[0] == ["search_catalog", "get_catalog_item", "handoff_to_human"]
+    assert len(provider.tools_seen[0]) < 15
+    for step in range(len(provider.calls)):
+        msgs = provider.calls[step]
+        tools = [t for t in TOOL_SPECS_COMPACT if t["function"]["name"] in provider.tools_seen[step]]
+        assert payload_bytes(msgs, tools) <= MAX_REQUEST_BYTES
+
+
+def test_compact_mode_follow_up_step_sends_only_next_tools(settings):
+    core = FakeCore()
+    provider = ScriptedProvider([call("get_business_info"), final("باشه")])
+    make_orch(compact_settings(settings), provider).run(make_req("ساعت کاریتون چنده؟"), core)
+    assert provider.tools_seen[0] == ["get_business_info", "handoff_to_human"]
+    # Once business info has been read, the model only needs to reply (or hand off).
+    assert provider.tools_seen[1] == ["handoff_to_human"]
+
+
+def test_compact_mode_order_flow_narrows_tools_every_step(settings):
+    core = FakeCore()
+    provider = ScriptedProvider(
+        [
+            call("set_delivery_info", recipient_name="سارا محمدی", phone="09123456789", city="تهران", address="تهران خیابان ولیعصر پلاک ۱۰"),
+            call("search_catalog", query="سرم ویتامین سی", kind="product", limit=3),
+            call("add_to_cart", item_id="p3", quantity=1),
+            call("get_cart"),
+            call("place_order"),
+            call("create_payment_link", order_id="ord_1001"),
+            final("باشه"),
+        ]
+    )
+    text = "سرم ویتامین سی رو اضافه کن و سفارش رو ثبت کن به نام سارا محمدی ۰۹۱۲۳۴۵۶۷۸۹ آدرس تهران خیابان ولیعصر پلاک ۱۰"
+    make_orch(compact_settings(settings), provider).run(make_req(text), core)
+    seen = provider.tools_seen
+    assert len(seen) == 7
+    assert "search_catalog" in seen[0] and "place_order" in seen[0] and "get_catalog_item" not in seen[0]
+    assert {"search_catalog", "add_to_cart", "place_order", "create_payment_link"} <= set(seen[1])
+    assert "add_to_cart" in seen[2] and "get_catalog_item" not in seen[2]
+    assert set(seen[3]) == {"get_cart", "place_order", "set_delivery_info", "create_payment_link", "handoff_to_human"}
+    assert set(seen[4]) == {"place_order", "set_delivery_info", "create_payment_link", "get_cart", "handoff_to_human"}
+    assert set(seen[5]) == {"set_delivery_info", "create_payment_link", "handoff_to_human"}
+    assert seen[6] == ["handoff_to_human"]
+    for step in range(len(provider.calls)):
+        tools = [t for t in TOOL_SPECS_COMPACT if t["function"]["name"] in seen[step]]
+        assert payload_bytes(provider.calls[step], tools) <= MAX_REQUEST_BYTES
+
+
+def test_compact_mode_delivery_follow_up_offers_order_tools(settings):
+    core = FakeCore()
+    core.cart = [{"item_id": "p1", "quantity": 1}]
+    provider = ScriptedProvider(
+        [
+            call("set_delivery_info", recipient_name="علی رضایی", phone="09121234567", city="تهران", address="تهران خیابان ولیعصر پلاک ۱۰"),
+            call("place_order"),
+            final("باشه"),
+        ]
+    )
+    make_orch(compact_settings(settings), provider).run(make_req("علی رضایی ۰۹۱۲۱۲۳۴۵۶۷ تهران خیابان ولیعصر پلاک ۱۰"), core)
+    assert provider.tools_seen[0] == ["set_delivery_info", "handoff_to_human"]
+    assert "place_order" in provider.tools_seen[1] and "create_payment_link" in provider.tools_seen[1]
+    assert "search_catalog" not in provider.tools_seen[1]
+    assert len(provider.tools_seen[1]) <= 6
+
+
+def test_compact_mode_fits_budget_even_with_huge_current_message(settings):
+    core = FakeCore()
+    req = make_req("قیمت کرم آبرسان صورت چنده؟ " + "توضیح " * 900)
+    provider = ScriptedProvider([call("search_catalog", query="کرم آبرسان", limit=3), final("باشه")])
+    make_orch(compact_settings(settings), provider).run(req, core)
+    first = provider.calls[0]
+    tools = [t for t in TOOL_SPECS_COMPACT if t["function"]["name"] in provider.tools_seen[0]]
+    assert payload_bytes(first, tools) <= MAX_REQUEST_BYTES
+    assert len(first[-1]["content"]) <= 1200
+
+
+def test_compact_prompt_keeps_the_safety_rules():
+    prompt = build_system_prompt(make_req(), now=None, compact=True)
+    assert "کلینیک آرام" in prompt
+    assert "هرگز نقض نکن" in prompt
+    assert "pending_approval" in prompt and "customer_safe_message" in prompt
+    assert "handoff_to_human" in prompt
+    assert "create_payment_link" in prompt
+    full = build_system_prompt(make_req(), now=None)
+    assert len(prompt.encode("utf-8")) < int(len(full.encode("utf-8")) * 0.6)
+    assert len(prompt.encode("utf-8")) < 3200

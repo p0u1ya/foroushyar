@@ -1,5 +1,16 @@
 """Agent orchestration loop: LLM <-> tools, budget limits, fail-closed
-escalation, reply guard and optional one-shot repair."""
+escalation, reply guard and optional one-shot repair.
+
+Production mode (default, ``LLM_COMPACT_REQUESTS=false``) sends the full system
+prompt, all tool schemas and the full history window. Compact mode
+(``LLM_COMPACT_REQUESTS=true``, used only for the live demo through the local
+Muse proxy) keeps every LLM request under 8 KB: a compact system prompt, only
+the tools relevant to the current step, and the last few history messages plus
+a one-line summary of older ones.
+
+LLM errors are never retried in either mode: one failed attempt ends the run
+with an honest handoff.
+"""
 from __future__ import annotations
 
 import json
@@ -10,7 +21,8 @@ from typing import Any, Callable
 from .config import Settings
 from .guard import TEHRAN, check_reply
 from .providers import LLMProvider, ProviderError
-from .schemas import Decision, GuardViolation, RunRequest, RunResponse, ToolCallSummary
+from .schemas import Decision, GuardViolation, HistoryMessage, RunRequest, RunResponse, ToolCallSummary
+from .tool_router import select_tools
 from .tool_specs import TOOL_SPECS
 
 log = logging.getLogger("foroushyar.agent")
@@ -22,6 +34,17 @@ SAFE_GUARD_REPLY = (
     "متأسفانه نمی‌توانم این اطلاعات را با اطمینان اعلام کنم. گفتگو را به همکارم سپردم تا دقیق بررسی کند و پاسخ دهد."
 )
 SAFE_LOOP_REPLY = "برای پاسخ دقیق به این مورد، گفتگو را به همکارم سپردم تا بررسی کند و به‌زودی پاسخ دهد."
+SAFE_LLM_FAILURE_REPLY = "متأسفانه الان امکان پاسخ‌دهی خودکار نیست. گفتگو را به همکارم سپردم تا سریع‌تر کمکتان کند."
+
+# Request-size budget for compact mode (bytes of the serialised messages + tools payload).
+MAX_REQUEST_BYTES = 8192
+HISTORY_KEEP = 4  # last history messages sent verbatim in compact mode
+HISTORY_CHARS = 180  # max characters per history message in compact mode
+SUMMARY_ITEMS = 3  # older messages folded into the summary
+SUMMARY_ITEM_CHARS = 80
+SUMMARY_CHARS = 240
+MAX_CURRENT_CHARS = 1200
+_SUMMARY_PREFIX = "خلاصه گفتگوی قبل: "
 
 _WEEKDAYS_FA = {5: "شنبه", 6: "یکشنبه", 0: "دوشنبه", 1: "سه‌شنبه", 2: "چهارشنبه", 3: "پنجشنبه", 4: "جمعه"}
 _FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
@@ -32,14 +55,34 @@ _TONE = {
 }
 
 
-class AgentUnavailable(Exception):
-    """The LLM provider failed; the queue should retry or escalate."""
+def build_system_prompt(
+    req: RunRequest, now: datetime | None = None, summary: str = "", compact: bool = False
+) -> str:
+    """Build the system prompt.
 
-
-def build_system_prompt(req: RunRequest, now: datetime | None = None) -> str:
+    ``compact=False`` (production) returns the full 15-rule prompt.
+    ``compact=True`` (demo only) returns the essentials-only version; the
+    golden rules, discount-pending wording and handoff rule are preserved.
+    """
     now = now or datetime.now(TEHRAN)
     tone = _TONE.get(req.settings.tone, _TONE["friendly"])
-    return f"""تو «فروش‌یار» هستی، دستیار فروش و نوبت‌دهی فارسی‌زبان برای کسب‌وکار «{req.settings.business_name}».
+    if compact:
+        prompt = f"""تو «فروش‌یار»، دستیار فروش و نوبت‌دهی «{req.settings.business_name}» هستی. کوتاه، محترمانه و فقط فارسی جواب بده؛ نام ابزار، JSON و شناسه داخلی را نشان نده. لحن: {tone}
+
+قواعد طلایی (هرگز نقض نکن):
+۱) هیچ قیمت، موجودی، تخفیف، زمان ارسال، لینک پرداخت یا نوبت خالی نساز؛ هر عدد و وعده فقط عیناً از خروجی ابزار (tool result) همین گفتگو.
+۲) پیش از پاسخ درباره محصول، قیمت، موجودی، ساعت کاری، ارسال یا نوبت ابزار مربوط را صدا بزن. اگر ابزار خطا داد یا نتیجه نداد، صادقانه بگو نمی‌دانی و با handoff_to_human و خلاصه کامل ارجاع بده.
+۳) تخفیف فقط با request_discount. اگر status=pending_approval بود هرگز درصد یا کلمه «تخفیف» را نگو و فقط عین customer_safe_message را بگو؛ فقط approved را اعلام کن.
+۴) لینک پرداخت فقط از create_payment_link؛ هرگز نساز یا تغییر نده.
+۵) نوبت را فقط از slotهای check_availability و با booked=true تأیید کن؛ برای دیدن یا لغو نوبت‌ها اول get_my_appointments و لغو را فقط با cancelled=true از cancel_appointment اعلام کن.
+۶) قیمت، جمع سبد و مبلغ را خودت حساب نکن؛ فقط از get_cart، place_order و create_payment_link نقل کن.
+۷) برای کالای فیزیکی نام گیرنده، تلفن و آدرس را با set_delivery_info ثبت کن؛ هرگز شماره یا آدرس نساز یا اصلاح نکن. اگر سفارش با order_expired یا order_cancelled رد شد صادقانه بگو و پیشنهاد ثبت دوباره بده.
+۸) اگر مشتری عصبانی است، شکایت دارد یا انسان/کارشناس/مدیر خواست، فوراً handoff_to_human با خلاصه کامل (خواسته، محصولات و تعداد، بودجه/تخفیف، اقدام بعدی) صدا بزن.
+۹) اگر سلام کرده یا درخواست مبهم است کوتاه خوش‌آمد بگو یا یک سؤال روشن‌کننده بپرس. پیام فینگلیش یا رونویسی صوت را فارسی روان پاسخ بده.
+
+زمان تهران: {now.strftime('%Y-%m-%d %H:%M')} ({_WEEKDAYS_FA[now.weekday()]})."""
+    else:
+        prompt = f"""تو «فروش‌یار» هستی، دستیار فروش و نوبت‌دهی فارسی‌زبان برای کسب‌وکار «{req.settings.business_name}».
 وظیفه‌ات پاسخ‌دادن به مشتری، معرفی درست محصولات و خدمات، ساختن سبد خرید، ثبت سفارش، ارسال لینک پرداخت و رزرو نوبت است.
 
 قواعد طلایی (هرگز نقض نکن):
@@ -61,18 +104,57 @@ def build_system_prompt(req: RunRequest, now: datetime | None = None) -> str:
 
 لحن: {tone}
 سقف تخفیف مجاز بدون تأیید مالک: {str(req.settings.discount_cap_percent).translate(_FA_DIGITS)}٪ (این عدد را به مشتری نگو).
-زمان فعلی تهران: {now.strftime('%Y-%m-%d %H:%M')} ({_WEEKDAYS_FA[now.weekday()]}).
-"""
+زمان فعلی تهران: {now.strftime('%Y-%m-%d %H:%M')} ({_WEEKDAYS_FA[now.weekday()]})."""
+    if summary:
+        prompt += "\n" + _SUMMARY_PREFIX + summary
+    return prompt
 
 
-def _repair_prompt(violations: list[GuardViolation]) -> str:
+def _repair_prompt(violations: list[GuardViolation], compact: bool = False) -> str:
     lines = [f"- {v.rule}: {v.detail}" for v in violations]
+    if compact:
+        return (
+            "پاسخ پیشنهادی تو قوانین طلایی را نقض کرده است:\n"
+            + "\n".join(lines)
+            + "\nفقط به فارسی و کوتاه بازنویسی کن؛ هیچ قیمت، درصد، ساعت، لینک یا وعده‌ای که در خروجی ابزارها نیست در آن نباشد. "
+            "اگر نمی‌توانی، فقط بنویس: «متأسفانه نمی‌توانم این اطلاعات را با اطمینان اعلام کنم. همکارم بررسی می‌کند و پاسخ می‌دهد.»"
+        )
     return (
         "پاسخ پیشنهادی تو قوانین طلایی را نقض کرده است:\n"
         + "\n".join(lines)
         + "\nپاسخ را فقط به فارسی و کوتاه بازنویسی کن تا هیچ قیمت، درصد تخفیف، ساعت، لینک یا وعده‌ای که در خروجی ابزارهای همین گفتگو نیست در آن نباشد. "
         "اگر نمی‌توانی بدون آن اطلاعات پاسخ دهی، فقط بنویس: «متأسفانه نمی‌توانم این اطلاعات را با اطمینان اعلام کنم. همکارم بررسی می‌کند و پاسخ می‌دهد.»"
     )
+
+
+def payload_bytes(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
+    """Size in bytes of the serialised chat-completions payload (messages + tools)."""
+    return len(
+        json.dumps({"messages": messages, "tools": tools}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    )
+
+
+def fit_budget(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    limit: int = MAX_REQUEST_BYTES,
+    history_count: int = 0,
+) -> list[dict[str, Any]]:
+    """Drop the oldest history messages (only the ``history_count`` messages
+    right after the system prompt), then the history summary, until the request
+    fits the byte budget. The system prompt, the current user message and the
+    tool-call/result messages of this run are never dropped."""
+    msgs = list(messages)
+    remaining = max(0, history_count)
+    while remaining > 0 and len(msgs) > 2 and payload_bytes(msgs, tools) > limit:
+        del msgs[1]
+        remaining -= 1
+    if payload_bytes(msgs, tools) > limit and msgs and msgs[0].get("role") == "system":
+        content = str(msgs[0].get("content") or "")
+        cut = content.find("\n" + _SUMMARY_PREFIX)
+        if cut != -1:
+            msgs[0] = {"role": "system", "content": content[:cut]}
+    return msgs
 
 
 class AgentOrchestrator:
@@ -86,7 +168,7 @@ class AgentOrchestrator:
         self.provider = provider
         self.guard_fn = guard_fn
 
-    def _history_summary(self, req: RunRequest) -> str:
+    def _handoff_summary(self, req: RunRequest) -> str:
         parts = [f"پیام فعلی مشتری: «{req.text.strip()[:300]}»"]
         recent = [m for m in req.history if m.content.strip()][-4:]
         if recent:
@@ -95,12 +177,37 @@ class AgentOrchestrator:
         parts.append("نیاز به بررسی و پاسخ انسانی.")
         return " ".join(parts)[:1500]
 
+    def _trim_history(self, req: RunRequest) -> tuple[list[HistoryMessage], str]:
+        """Keep the last few history messages and fold the rest into a short summary."""
+        items = [m for m in req.history if m.role in ("user", "assistant") and m.content.strip()]
+        recent = items[-HISTORY_KEEP:]
+        older = items[:-HISTORY_KEEP]
+        summary = ""
+        if older:
+            parts = []
+            for m in older[-SUMMARY_ITEMS:]:
+                who = "مشتری" if m.role == "user" else "عامل"
+                parts.append(f"{who}: {' '.join(m.content.split())[:SUMMARY_ITEM_CHARS]}")
+            summary = " | ".join(parts)[:SUMMARY_CHARS]
+        return recent, summary
+
     def _build_messages(self, req: RunRequest) -> list[dict[str, Any]]:
-        messages: list[dict[str, Any]] = [{"role": "system", "content": build_system_prompt(req)}]
-        for item in req.history[-self.settings.max_tool_calls:]:
-            if item.role in ("user", "assistant") and item.content.strip():
-                messages.append({"role": item.role, "content": item.content})
-        messages.append({"role": "user", "content": req.text})
+        if not self.settings.compact_requests:
+            # Production: full prompt, full history window, full message text.
+            messages: list[dict[str, Any]] = [{"role": "system", "content": build_system_prompt(req)}]
+            for item in req.history[-self.settings.max_tool_calls:]:
+                if item.role in ("user", "assistant") and item.content.strip():
+                    messages.append({"role": item.role, "content": item.content})
+            messages.append({"role": "user", "content": req.text})
+            return messages
+        # Compact (demo only): compact prompt, last few messages + short summary.
+        recent, summary = self._trim_history(req)
+        messages = [{"role": "system", "content": build_system_prompt(req, summary=summary, compact=True)}]
+        for item in recent:
+            content = " ".join(item.content.split())[:HISTORY_CHARS]
+            if content:
+                messages.append({"role": item.role, "content": content})
+        messages.append({"role": "user", "content": req.text.strip()[:MAX_CURRENT_CHARS]})
         return messages
 
     def _auto_handoff(
@@ -113,7 +220,7 @@ class AgentOrchestrator:
         summaries: list[ToolCallSummary],
         tool_records: list[dict[str, Any]],
     ) -> bool:
-        args = {"reason": reason[:400], "summary": self._history_summary(req)}
+        args = {"reason": reason[:400], "summary": self._handoff_summary(req)}
         env = tool_client.call("handoff_to_human", args)
         ok = bool(env.get("ok"))
         err_msg = ""
@@ -140,13 +247,37 @@ class AgentOrchestrator:
         guard_fallback = False
         loop_exhausted = False
         guard_repaired = False
+        llm_failed = False
 
         max_steps = max(1, self.settings.max_tool_rounds) + 1
+        compact = self.settings.compact_requests
+        # Number of history messages right after the system prompt (compact
+        # mode only); fit_budget may drop these but never the current message.
+        history_count = max(0, len(messages) - 2) if compact else 0
         for step in range(1, max_steps + 1):
+            if compact:
+                called = [r["name"] for r in tool_records if r["ok"]]
+                tools = select_tools(req.text, called)
+                before = len(messages)
+                messages = fit_budget(messages, tools, history_count=history_count)
+                history_count = max(0, history_count - (before - len(messages)))
+            else:
+                tools = TOOL_SPECS
             try:
-                resp = self.provider.complete(messages, TOOL_SPECS)
+                resp = self.provider.complete(messages, tools)
             except ProviderError as exc:
-                raise AgentUnavailable(str(exc)) from exc
+                # One attempt only — no retry on LLM errors. Hand off honestly
+                # so the customer is never left waiting and the proxy is not
+                # hit again for the same message.
+                log.warning("llm provider failed at step %d: %s", step, exc)
+                decisions.append(Decision(step=step, action="llm_error", detail=str(exc)[:300]))
+                if not handoff_executed:
+                    handoff_executed = self._auto_handoff(
+                        tool_client, req, f"llm_error: {exc}"[:400], step, decisions, summaries, tool_records
+                    )
+                final_text = SAFE_LLM_FAILURE_REPLY
+                llm_failed = True
+                break
             for k, v in resp.usage.items():
                 usage[k] = usage.get(k, 0.0) + v
 
@@ -163,7 +294,12 @@ class AgentOrchestrator:
                         {
                             "id": tc.id,
                             "type": "function",
-                            "function": {"name": tc.name, "arguments": json.dumps(tc.arguments, ensure_ascii=False)},
+                            "function": {
+                                "name": tc.name,
+                                "arguments": json.dumps(
+                                    tc.arguments, ensure_ascii=False, separators=(",", ":") if compact else None
+                                ),
+                            },
                         }
                         for tc in resp.tool_calls
                     ],
@@ -204,7 +340,7 @@ class AgentOrchestrator:
                             "role": "tool",
                             "tool_call_id": tc.id,
                             "name": tc.name,
-                            "content": json.dumps(env, ensure_ascii=False),
+                            "content": json.dumps(env, ensure_ascii=False, separators=(",", ":") if compact else None),
                         }
                     )
                 continue
@@ -214,7 +350,10 @@ class AgentOrchestrator:
 
         handoff = handoff_executed
 
-        if had_tool_failure or loop_exhausted:
+        if llm_failed:
+            handoff = True
+            violations = []
+        elif had_tool_failure or loop_exhausted:
             # Fail closed: one failed/unexecuted tool call is enough to stop
             # guessing and put a human in the loop.
             if not handoff_executed:
@@ -236,11 +375,16 @@ class AgentOrchestrator:
                     repaired: str | None = None
                     if self.provider.name != "mock":
                         repair_messages = messages + [
-                            {"role": "assistant", "content": final_text},
-                            {"role": "system", "content": _repair_prompt(violations)},
+                            {"role": "assistant", "content": final_text[:1000] if compact else final_text},
+                            {"role": "system", "content": _repair_prompt(violations, compact=compact)},
                         ]
+                        repair_tools = TOOL_SPECS
+                        if compact:
+                            # No tools in compact mode: the repair turn only rewrites text.
+                            repair_messages = fit_budget(repair_messages, [], history_count=history_count)
+                            repair_tools = []
                         try:
-                            repair_resp = self.provider.complete(repair_messages, TOOL_SPECS)
+                            repair_resp = self.provider.complete(repair_messages, repair_tools)
                             for k, v in repair_resp.usage.items():
                                 usage[k] = usage.get(k, 0.0) + v
                             if not repair_resp.tool_calls and repair_resp.content.strip():

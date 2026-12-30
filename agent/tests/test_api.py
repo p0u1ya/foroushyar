@@ -78,12 +78,22 @@ def test_agent_run_validation_error(settings, monkeypatch):
     assert client.post("/v1/agent/run", json=payload, headers=AUTH).status_code == 422
 
 
-def test_agent_run_returns_503_when_provider_is_down(settings):
+def test_agent_run_hands_off_when_provider_is_down(settings, monkeypatch):
+    from app.orchestrator import SAFE_LLM_FAILURE_REPLY
+
+    core = FakeCore()
+    monkeypatch.setattr(main_module, "ToolClient", lambda *a, **k: core)
     provider = ScriptedProvider([ProviderError("llm returned HTTP 503")])
     client = make_client(settings, provider=provider)
     resp = client.post("/v1/agent/run", json=run_payload(), headers=AUTH)
-    assert resp.status_code == 503
-    assert resp.json()["error"]["code"] == "agent_unavailable"
+    # One attempt, then an honest handoff: no 503, so the core queue does not retry.
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["reply"] == SAFE_LLM_FAILURE_REPLY
+    assert body["handoff"] is True
+    assert [d["action"] for d in body["decisions"]] == ["llm_error", "auto_handoff"]
+    assert len(provider.calls) == 1
+    assert len(core.called("handoff_to_human")) == 1
 
 
 def test_stt_transcribe_with_mock_provider(settings):

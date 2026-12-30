@@ -26,7 +26,7 @@ from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 
 from .config import Settings
-from .orchestrator import AgentOrchestrator, AgentUnavailable
+from .orchestrator import AgentOrchestrator
 from .providers import LLMProvider, build_provider
 from .schemas import RunRequest, RunResponse, STTResponse
 from .stt import STTError, STTNotConfigured, STTProvider, build_stt
@@ -134,10 +134,6 @@ def create_app(
         started = time.perf_counter()
         try:
             result = orchestrator.run(req, tool_client)
-        except AgentUnavailable as exc:
-            RUNS_TOTAL.labels(provider=provider.name, outcome="unavailable").inc()
-            log.error("agent provider unavailable: %s", exc, extra={"run_id": req.run_id, "tenant_id": req.tenant_id, "provider": provider.name})
-            return _error(503, "agent_unavailable", "the language model provider is unavailable")
         except Exception:  # pragma: no cover - defensive
             RUNS_TOTAL.labels(provider=provider.name, outcome="error").inc()
             log.exception("agent run crashed", extra={"run_id": req.run_id, "tenant_id": req.tenant_id})
@@ -145,7 +141,18 @@ def create_app(
         finally:
             tool_client.close()
         RUN_LATENCY.labels(provider=provider.name).observe(time.perf_counter() - started)
-        outcome = "handoff" if result.handoff else "replied"
+        # LLM provider errors are not retried: the orchestrator hands off and
+        # returns a normal 200 response with handoff=true.
+        if any(d.action == "llm_error" for d in result.decisions):
+            outcome = "llm_error"
+            log.warning(
+                "llm provider failed; conversation handed off",
+                extra={"run_id": req.run_id, "tenant_id": req.tenant_id, "provider": provider.name},
+            )
+        elif result.handoff:
+            outcome = "handoff"
+        else:
+            outcome = "replied"
         RUNS_TOTAL.labels(provider=provider.name, outcome=outcome).inc()
         for tc in result.tool_calls:
             TOOL_CALLS_TOTAL.labels(tool=tc.name, ok="true" if tc.ok else "false").inc()

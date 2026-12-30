@@ -186,6 +186,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Compose carries no built-in secrets: CI starts from the sample .env with
+      # its own demo password and the deterministic mock LLM (Muse is not
+      # reachable from the runner).
+      - name: Prepare CI env
+        run: |
+          cp .env.example .env
+          sed -i 's/^LLM_PROVIDER=.*/LLM_PROVIDER=mock/' .env
+          sed -i 's/^STT_PROVIDER=.*/STT_PROVIDER=none/' .env
+          sed -i 's/^DEMO_OWNER_PASSWORD=.*/DEMO_OWNER_PASSWORD=ci-demo-owner-pass/' .env
+
       - name: Validate compose file
         run: docker compose config --quiet
 
@@ -211,6 +221,8 @@ jobs:
       # Redis queue -> worker -> Python agent -> internal tool API -> reply,
       # then the same checks an owner would make in the panel API.
       - name: End-to-end conversation smoke
+        env:
+          SMOKE_PASSWORD: ci-demo-owner-pass
         run: |
           set +e
           python3 scripts/smoke.py > smoke.log 2>&1

@@ -1349,6 +1349,13 @@ paths:
         The agent loop: LLM ⇄ tool calls (against `/internal/tools/*` using `tool_token`) → final Persian reply →
         deterministic reply guard. If any tool call failed, or the guard cannot be satisfied, the reply is replaced
         with an honest handoff message and `handoff_to_human` is called.
+
+        LLM provider errors are never retried: one failed attempt ends the run with a safe handoff reply,
+        `handoff=true` and a decision with action `llm_error` (the endpoint still returns 200, so the core queue
+        does not re-run the message). When `LLM_COMPACT_REQUESTS=true` (demo/test only) every LLM request is kept
+        under 8 KB: compact system prompt, only the tools relevant to the current step, last 4 history messages
+        plus a short summary, and one-line tool descriptions. The default (`false`, production) sends the full
+        prompt, all 15 tools with full descriptions and the full history window.
       security:
         - internalToken: []
       requestBody:
@@ -1367,8 +1374,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
-        "503":
-          description: LLM provider unavailable (`agent_unavailable`) — the core retries / escalates
+        "500":
+          description: Internal agent error (`agent_error`)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
@@ -2187,7 +2194,7 @@ components:
         step: { type: integer }
         action:
           type: string
-          enum: [tool_call, agent_reply, handoff, auto_handoff, guard_repair, guard_fallback, loop_exhausted]
+          enum: [tool_call, agent_reply, handoff, auto_handoff, guard_repair, guard_fallback, loop_exhausted, llm_error]
         detail: { type: string }
         data: { type: object, additionalProperties: true }
     GuardViolation:

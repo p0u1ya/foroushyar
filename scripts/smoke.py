@@ -19,7 +19,9 @@ Requires only the Python standard library. Run against a stack started with
     python3 scripts/smoke.py
 
 Environment overrides: SMOKE_BASE_URL, SMOKE_WEB_KEY, SMOKE_EMAIL,
-SMOKE_PASSWORD, SMOKE_TIMEOUT, SMOKE_WAIT.
+SMOKE_PASSWORD (or DEMO_OWNER_PASSWORD), SMOKE_TIMEOUT, SMOKE_WAIT.
+This script expects the deterministic `mock` LLM (it asserts exact reply
+strings); for a real model use scripts/live_check.py instead.
 """
 from __future__ import annotations
 
@@ -34,7 +36,9 @@ import uuid
 BASE = os.environ.get("SMOKE_BASE_URL", "http://localhost:8080").rstrip("/")
 WEB_KEY = os.environ.get("SMOKE_WEB_KEY", "web_demo_foroushyar")
 EMAIL = os.environ.get("SMOKE_EMAIL", "demo@foroushyar.ir")
-PASSWORD = os.environ.get("SMOKE_PASSWORD", "Demo1234!")
+# No built-in default: the demo owner's password is chosen by the operator
+# (DEMO_OWNER_PASSWORD in .env). SMOKE_PASSWORD overrides it for the check.
+PASSWORD = os.environ.get("SMOKE_PASSWORD") or os.environ.get("DEMO_OWNER_PASSWORD", "")
 REPLY_TIMEOUT = float(os.environ.get("SMOKE_TIMEOUT", "90"))
 STACK_WAIT = float(os.environ.get("SMOKE_WAIT", "120"))
 
@@ -120,6 +124,10 @@ def wait_for_agent_reply(session: str, after_seq: int, timeout: float) -> dict:
 
 
 def main() -> int:
+    require(
+        bool(PASSWORD),
+        "SMOKE_PASSWORD (or DEMO_OWNER_PASSWORD) must be set to the demo owner's password",
+    )
     wait_for_stack(STACK_WAIT)
     session = "sess-smoke-" + uuid.uuid4().hex[:12]
 
