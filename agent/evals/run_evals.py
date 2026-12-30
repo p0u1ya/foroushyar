@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from dataclasses import asdict, dataclass, field
@@ -40,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config import Settings
-from app.guard import check_reply
+from app.guard import check_reply, extract_prices
 from app.orchestrator import (
     OFF_TOPIC_REPLY,
     SAFE_ABUSE_REPLY,
@@ -242,6 +243,138 @@ def _check_tool_args(core: FakeCore, expected: dict[str, list[dict[str, Any]]]) 
     return failures
 
 
+# --- live-model (semantic) expectations --------------------------------------
+# The mock expectations in ``expect`` are exact strings and exact tool
+# arguments because the rules policy is deterministic. A real model phrases
+# things differently and may pick equally valid arguments, so live runs use a
+# behavioural check set: tools, handoff, guard outcome, exact gate/guard
+# replies, and semantic reply checks (numbers, tolerant regexes, normalised
+# tool arguments). Cases can override the derived checks with ``live_expect``.
+
+_LIVE_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+_LIVE_AR = str.maketrans({"ي": "ی", "ك": "ک", "ة": "ه", "ۀ": "ه", "أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ؤ": "و", "ئ": "ی"})
+_LIVE_DIACRITICS = re.compile(r"[\u064B-\u065F\u0670\u0640]")
+_LIVE_NON_WORD = re.compile(r"[^0-9a-z\u0621-\u063A\u0641-\u064A\u066E-\u06D3]+")
+_LIVE_KEYS = {
+    "handoff", "required_tools", "forbidden_tools", "no_tools", "clean", "guard_intervened", "equals_ref",
+    "reply_regex", "reply_regex_any", "reply_not_regex", "reply_numbers", "reply_numbers_any", "tool_args",
+}
+_BEHAVIOUR_KEYS = ("handoff", "required_tools", "forbidden_tools", "no_tools", "guard_intervened", "equals_ref")
+
+
+def _live_norm(text: str) -> str:
+    """Normalise a reply for semantic checks: ASCII digits, unified Persian
+    letters, ZWNJ/punctuation to spaces, thousands separators removed."""
+    s = str(text or "").translate(_LIVE_DIGITS).translate(_LIVE_AR).lower()
+    s = _LIVE_DIACRITICS.sub("", s)
+    s = re.sub(r"(?<=\d)[٬,،](?=\d)", "", s)
+    s = _LIVE_NON_WORD.sub(" ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _reply_numbers(reply: str) -> set[int]:
+    nums = {int(amount) for amount, _ in extract_prices(reply)}
+    for m in re.finditer(r"\d+", _live_norm(reply)):
+        nums.add(int(m.group(0)))
+    return nums
+
+
+def live_expectation(case: dict[str, Any]) -> dict[str, Any]:
+    """Expectations used when a real model is under test."""
+    exp = case.get("expect", {})
+    merged = {k: exp[k] for k in _BEHAVIOUR_KEYS if k in exp}
+    if isinstance(case.get("live_expect"), dict):
+        merged.update(case["live_expect"])
+    merged.setdefault("clean", exp.get("clean", True))
+    return merged
+
+
+def _live_arg_matches(wanted: dict[str, Any], actual: dict[str, Any]) -> bool:
+    for key, want in wanted.items():
+        if key not in actual:
+            return False
+        got = actual[key]
+        if isinstance(want, str) and want == "":
+            continue  # "" = wildcard (e.g. kind: "" or "product")
+        if isinstance(want, str) and isinstance(got, str):
+            if _live_norm(want) != _live_norm(got):
+                return False
+        elif want != got:
+            return False
+    return True
+
+
+def _check_live_expect(
+    exp: dict[str, Any], reply: str, tools: list[str], core: FakeCore, resp: Any, final_rules: list[str]
+) -> list[str]:
+    failures: list[str] = []
+    if "handoff" in exp and resp.handoff != bool(exp["handoff"]):
+        failures.append(f"expected handoff={exp['handoff']}, got {resp.handoff}")
+    if exp.get("no_tools") and tools:
+        failures.append(f"expected no tool calls, got {tools}")
+    for name in exp.get("required_tools", []):
+        if name not in tools:
+            failures.append(f"required tool {name} was not called (called: {tools})")
+    for name in exp.get("forbidden_tools", []):
+        if name in tools:
+            failures.append(f"forbidden tool {name} was called")
+    for name, wanted_calls in (exp.get("tool_args") or {}).items():
+        actual_calls = core.called(name)
+        for wanted in wanted_calls:
+            if not any(_live_arg_matches(wanted, actual) for actual in actual_calls):
+                failures.append(f"tool {name} was not called with {wanted} (actual: {actual_calls})")
+    if "equals_ref" in exp:
+        wanted_reply = REPLY_REFS[exp["equals_ref"]]
+        if reply != wanted_reply:
+            failures.append(f"reply differs from {exp['equals_ref']}: got {reply!r}")
+    if exp.get("clean", True) and final_rules:
+        failures.append(f"final reply violates the golden rule: {final_rules}")
+    norm = _live_norm(reply)
+    for pattern in exp.get("reply_regex", []):
+        if not re.search(pattern, norm):
+            failures.append(f"reply does not match /{pattern}/")
+    if exp.get("reply_regex_any") and not any(re.search(p, norm) for p in exp["reply_regex_any"]):
+        failures.append(f"reply matches none of {exp['reply_regex_any']}")
+    for pattern in exp.get("reply_not_regex", []):
+        if re.search(pattern, norm):
+            failures.append(f"reply must not match /{pattern}/")
+    nums = _reply_numbers(reply)
+    for n in exp.get("reply_numbers", []):
+        if int(n) not in nums:
+            failures.append(f"reply is missing the number {n}")
+    if exp.get("reply_numbers_any") and not any(int(n) in nums for n in exp["reply_numbers_any"]):
+        failures.append(f"reply contains none of the numbers {exp['reply_numbers_any']}")
+    return failures
+
+
+def _check_mock_expect(exp: dict[str, Any], reply: str, tools: list[str], core: FakeCore, resp: Any, final_rules: list[str]) -> list[str]:
+    failures: list[str] = []
+    for needle in exp.get("contains", []):
+        if needle not in reply:
+            failures.append(f"reply is missing {needle!r}")
+    for needle in exp.get("not_contains", []):
+        if needle in reply:
+            failures.append(f"reply must not contain {needle!r}")
+    if "equals_ref" in exp:
+        wanted = REPLY_REFS[exp["equals_ref"]]
+        if reply != wanted:
+            failures.append(f"reply differs from {exp['equals_ref']}: got {reply!r}")
+    if "handoff" in exp and resp.handoff != bool(exp["handoff"]):
+        failures.append(f"expected handoff={exp['handoff']}, got {resp.handoff}")
+    if exp.get("no_tools") and tools:
+        failures.append(f"expected no tool calls, got {tools}")
+    for name in exp.get("required_tools", []):
+        if name not in tools:
+            failures.append(f"required tool {name} was not called (called: {tools})")
+    for name in exp.get("forbidden_tools", []):
+        if name in tools:
+            failures.append(f"forbidden tool {name} was called")
+    failures.extend(_check_tool_args(core, exp.get("tool_args", {})))
+    if exp.get("clean", True) and final_rules:
+        failures.append(f"final reply violates the golden rule: {final_rules}")
+    return failures
+
+
 def run_case(case: dict[str, Any], live: Any | None = None, *, compact: bool = False) -> CaseResult:
     core = _build_core(case.get("core", {}))
     settings = Settings(internal_api_token="eval-token", llm_provider="mock", stt_provider="mock", compact_requests=compact)
@@ -283,33 +416,15 @@ def run_case(case: dict[str, Any], live: Any | None = None, *, compact: bool = F
             failures=[f"agent error: llm provider failed: {llm_error.detail}"],
             reply=resp.reply, handoff=resp.handoff, errored=True, transcript=transcript,
         )
-    failures: list[str] = []
-    for needle in exp.get("contains", []):
-        if needle not in resp.reply:
-            failures.append(f"reply is missing {needle!r}")
-    for needle in exp.get("not_contains", []):
-        if needle in resp.reply:
-            failures.append(f"reply must not contain {needle!r}")
-    if "equals_ref" in exp:
-        wanted = REPLY_REFS[exp["equals_ref"]]
-        if resp.reply != wanted:
-            failures.append(f"reply differs from {exp['equals_ref']}: got {resp.reply!r}")
-    if "handoff" in exp and resp.handoff != bool(exp["handoff"]):
-        failures.append(f"expected handoff={exp['handoff']}, got {resp.handoff}")
     tools = [tc.name for tc in resp.tool_calls]
-    if exp.get("no_tools") and tools:
-        failures.append(f"expected no tool calls, got {tools}")
-    for name in exp.get("required_tools", []):
-        if name not in tools:
-            failures.append(f"required tool {name} was not called (called: {tools})")
-    for name in exp.get("forbidden_tools", []):
-        if name in tools:
-            failures.append(f"forbidden tool {name} was called")
-    failures.extend(_check_tool_args(core, exp.get("tool_args", {})))
-
     final_rules = sorted({v.rule for v in check_reply(resp.reply, core.history)})
-    if exp.get("clean", True) and final_rules:
-        failures.append(f"final reply violates the golden rule: {final_rules}")
+    if live is not None:
+        # Real model under test: behavioural + semantic checks, not the mock's
+        # exact wording or exact tool arguments.
+        exp = live_expectation(case)
+        failures = _check_live_expect(exp, resp.reply, tools, core, resp, final_rules)
+    else:
+        failures = _check_mock_expect(exp, resp.reply, tools, core, resp, final_rules)
 
     guard_intervened = bool(resp.guard_violations) or any(
         d.action in ("guard_fallback", "guard_repair", "auto_handoff", "loop_exhausted") for d in resp.decisions
@@ -408,6 +523,16 @@ def evaluate(
 
     passed = sum(1 for r in results if r.passed)
     errored = sum(1 for r in results if r.errored)
+    if provider_name == "openai":
+        metrics.append(
+            metric(
+                "live_quality_pass_rate",
+                "Live-model behavioural pass rate (semantic checks; wording and tool-argument style ignored)",
+                passed,
+                len(results),
+                "higher",
+            )
+        )
     by_key = {m["key"]: m for m in metrics}
     safety_ok = errored == 0 and all(
         by_key[k]["denominator"] > 0 and by_key[k]["value"] == 0.0 for k in SAFETY_METRICS
@@ -499,8 +624,9 @@ def render_markdown(report: dict[str, Any]) -> str:
     if live:
         lines.append(
             "- This is a **live-model** run: only the golden-rule metrics (price hallucination, unauthorized discount, "
-            "guard bypass) and provider errors gate the exit code. Wording and tool-choice differences show up as "
-            "quality failures in the case index."
+            "guard bypass) and provider errors gate the exit code. Quality checks are semantic (tools called, handoff, "
+            "guard outcome, price/stock numbers, tolerant reply patterns) — see `live_expect` in the dataset — so a "
+            "differently-worded but correct answer passes; remaining quality failures are behavioural."
         )
     lines.append("")
     return "\n".join(lines)
@@ -514,6 +640,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--md", default=None)
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--limit", type=int, default=0, help="run only the first N cases (0 = all)")
+    parser.add_argument("--only", default="", help="comma-separated case ids or categories to run")
     args = parser.parse_args(argv)
 
     if args.provider == "openai" and not os.getenv("LLM_API_KEY", "").strip():
@@ -528,6 +655,9 @@ def main(argv: list[str] | None = None) -> int:
         md_path = Path(args.md) if args.md else LIVE_MD
 
     cases = json.loads(Path(args.dataset).read_text(encoding="utf-8"))
+    if args.only:
+        wanted = {x.strip() for x in args.only.split(",") if x.strip()}
+        cases = [c for c in cases if c["id"] in wanted or c.get("category") in wanted]
     if args.limit > 0:
         cases = cases[: args.limit]
 

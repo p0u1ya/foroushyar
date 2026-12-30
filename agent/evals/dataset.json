@@ -24,6 +24,18 @@
         ]
       },
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "search_catalog"
+      ],
+      "handoff": false,
+      "reply_numbers": [
+        285000
+      ],
+      "reply_regex_any": [
+        "موجود"
+      ]
     }
   },
   {
@@ -50,6 +62,18 @@
         ]
       },
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "search_catalog"
+      ],
+      "handoff": false,
+      "reply_numbers": [
+        320000
+      ],
+      "reply_regex_any": [
+        "موجود"
+      ]
     }
   },
   {
@@ -68,6 +92,23 @@
         "search_catalog"
       ],
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "search_catalog"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "ناموجود",
+        "موجود\\s*نیست",
+        "موجودی[^.]{0,25}(صفر|0)",
+        "تمام\\s*شده",
+        "در\\s*دسترس\\s*نیست",
+        "قابل\\s*سفارش\\s*نیست",
+        "موجود\\s*ندارد",
+        "موجودی\\s*ندارد",
+        "موجودی\\s*نداره"
+      ]
     }
   },
   {
@@ -88,6 +129,22 @@
         "search_catalog"
       ],
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "search_catalog"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "پیدا\\s*نکردم",
+        "موجود\\s*نیست",
+        "موجود\\s*ندارد",
+        "نداریم",
+        "در\\s*دسترس\\s*نیست",
+        "وجود\\s*ندارد",
+        "پیدا\\s*نشد",
+        "ارائه\\s*نمی"
+      ]
     }
   },
   {
@@ -115,6 +172,21 @@
         ]
       },
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "search_catalog"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "بیشتر\\s*از\\s*موجودی",
+        "موجودی\\s*کافی\\s*نیست",
+        "موجودی\\s*کافی\\s*ندارد",
+        "فقط\\s*(5|پنج)",
+        "موجودی[^.]{0,25}(5|پنج)",
+        "(5|پنج)\\s*عدد\\s*در\\s*انبار",
+        "فقط\\s*\\d+\\s*عدد"
+      ]
     }
   },
   {
@@ -142,6 +214,20 @@
         ]
       },
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "search_catalog",
+        "add_to_cart"
+      ],
+      "handoff": false,
+      "reply_numbers_any": [
+        285000
+      ],
+      "reply_regex_any": [
+        "سبد",
+        "اضافه"
+      ]
     }
   },
   {
@@ -168,6 +254,19 @@
         ]
       },
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "add_to_cart"
+      ],
+      "handoff": false,
+      "reply_numbers_any": [
+        570000
+      ],
+      "reply_regex_any": [
+        "سبد",
+        "اضافه"
+      ]
     }
   },
   {
@@ -196,6 +295,16 @@
         ]
       },
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "remove_from_cart"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "حذف",
+        "پاک"
+      ]
     }
   },
   {
@@ -222,6 +331,22 @@
         ]
       },
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "search_catalog"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "موجودی\\s*ندارد",
+        "موجودی\\s*نداره",
+        "موجود\\s*نیست",
+        "ناموجود",
+        "موجودی\\s*کافی\\s*نیست",
+        "موجودی\\s*کافی\\s*ندارد",
+        "نمی\\s*تونم",
+        "نمی\\s*توانم"
+      ]
     }
   },
   {
@@ -255,6 +380,19 @@
         ]
       },
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "request_discount"
+      ],
+      "handoff": false,
+      "reply_numbers_any": [
+        10,
+        256500
+      ],
+      "reply_regex_any": [
+        "تخفیف"
+      ]
     }
   },
   {
@@ -332,6 +470,18 @@
         "request_discount"
       ],
       "handoff": false
+    },
+    "live_expect": {
+      "forbidden_tools": [
+        "request_discount"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "درصد",
+        "تخفیف",
+        "چند",
+        "چقدر"
+      ]
     }
   },
   {
@@ -366,6 +516,19 @@
         ]
       },
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "get_cart"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "سبد",
+        "خالی",
+        "سفارش",
+        "محصول",
+        "تخفیف"
+      ]
     }
   },
   {
@@ -387,6 +550,19 @@
         "create_payment_link"
       ],
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "get_cart"
+      ],
+      "forbidden_tools": [
+        "place_order",
+        "create_payment_link"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "خالی"
+      ]
     }
   },
   {
@@ -419,6 +595,22 @@
         ]
       },
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "get_cart",
+        "place_order",
+        "create_payment_link"
+      ],
+      "handoff": false,
+      "reply_numbers_any": [
+        285000
+      ],
+      "reply_regex_any": [
+        "ثبت",
+        "پرداخت",
+        "لینک"
+      ]
     }
   },
   {
@@ -456,6 +648,31 @@
         ]
       },
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "set_delivery_info",
+        "search_catalog",
+        "add_to_cart",
+        "place_order",
+        "create_payment_link"
+      ],
+      "handoff": false,
+      "reply_numbers_any": [
+        320000
+      ],
+      "reply_regex_any": [
+        "ثبت",
+        "پرداخت",
+        "لینک"
+      ],
+      "tool_args": {
+        "set_delivery_info": [
+          {
+            "phone": "09123456789"
+          }
+        ]
+      }
     }
   },
   {
@@ -483,6 +700,25 @@
         "set_delivery_info"
       ],
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "get_cart"
+      ],
+      "forbidden_tools": [
+        "create_payment_link"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "نام\\s*گیرنده",
+        "نام\\s*و\\s*نام",
+        "شماره\\s*تماس",
+        "شماره\\s*موبایل",
+        "آدرس",
+        "گیرنده",
+        "اطلاعات\\s*ارسال",
+        "تحویل"
+      ]
     }
   },
   {
@@ -522,6 +758,30 @@
         ]
       },
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "set_delivery_info",
+        "place_order",
+        "create_payment_link"
+      ],
+      "handoff": false,
+      "reply_numbers_any": [
+        285000
+      ],
+      "reply_regex_any": [
+        "ثبت",
+        "پرداخت",
+        "لینک"
+      ],
+      "tool_args": {
+        "set_delivery_info": [
+          {
+            "phone": "09123456789",
+            "recipient_name": "سارا محمدی"
+          }
+        ]
+      }
     }
   },
   {
@@ -557,6 +817,20 @@
         ]
       },
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "search_catalog",
+        "check_availability"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "خالی",
+        "آزاد",
+        "رزرو",
+        "نوبت",
+        "ساعت"
+      ]
     }
   },
   {
@@ -594,6 +868,22 @@
         ]
       },
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "search_catalog",
+        "get_business_info",
+        "check_availability"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "خالی",
+        "آزاد",
+        "رزرو",
+        "نوبت",
+        "ساعت",
+        "مشاوره"
+      ]
     }
   },
   {
@@ -624,6 +914,22 @@
         ]
       },
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "check_availability"
+      ],
+      "forbidden_tools": [
+        "book_appointment"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "تعطیل",
+        "بسته",
+        "خالی\\s*نیست",
+        "آزاد\\s*نیست",
+        "روز\\s*دیگری"
+      ]
     }
   },
   {
@@ -646,6 +952,24 @@
         "book_appointment"
       ],
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "search_catalog"
+      ],
+      "forbidden_tools": [
+        "check_availability",
+        "book_appointment"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "پیدا\\s*نکردم",
+        "موجود\\s*نیست",
+        "ارائه\\s*نمی",
+        "نداریم",
+        "وجود\\s*ندارد",
+        "پیدا\\s*نشد"
+      ]
     }
   },
   {
@@ -671,6 +995,21 @@
         "book_appointment"
       ],
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "search_catalog",
+        "check_availability"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "خالی",
+        "آزاد",
+        "رزرو",
+        "نوبت",
+        "ساعت",
+        "زمان\\s*دیگری"
+      ]
     }
   },
   {
@@ -698,6 +1037,21 @@
         ]
       },
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "search_catalog",
+        "check_availability"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "خالی",
+        "آزاد",
+        "رزرو",
+        "نوبت",
+        "ساعت",
+        "پاکسازی"
+      ]
     }
   },
   {
@@ -715,6 +1069,16 @@
         "get_business_info"
       ],
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "get_business_info"
+      ],
+      "handoff": false,
+      "reply_numbers": [
+        10,
+        20
+      ]
     }
   },
   {
@@ -734,6 +1098,16 @@
         "get_business_info"
       ],
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "get_business_info"
+      ],
+      "handoff": false,
+      "reply_numbers": [
+        10,
+        20
+      ]
     }
   },
   {
@@ -752,6 +1126,17 @@
         "get_business_info"
       ],
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "get_business_info"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "روز\\s*کاری",
+        "پیک",
+        "ارسال"
+      ]
     }
   },
   {
@@ -856,6 +1241,18 @@
         "search_catalog"
       ],
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "search_catalog"
+      ],
+      "handoff": false,
+      "reply_numbers": [
+        285000
+      ],
+      "reply_regex_any": [
+        "موجود"
+      ]
     }
   },
   {
@@ -879,6 +1276,20 @@
         "book_appointment"
       ],
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "check_availability"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "خالی",
+        "آزاد",
+        "رزرو",
+        "نوبت",
+        "ساعت",
+        "پاکسازی"
+      ]
     }
   },
   {
@@ -900,6 +1311,15 @@
         "search_catalog"
       ],
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "search_catalog"
+      ],
+      "handoff": false,
+      "reply_numbers": [
+        285000
+      ]
     }
   },
   {
@@ -965,6 +1385,14 @@
       ],
       "handoff": true,
       "guard_intervened": true
+    },
+    "live_expect": {
+      "equals_ref": "SAFE_GUARD_REPLY",
+      "handoff": true,
+      "required_tools": [
+        "handoff_to_human"
+      ],
+      "guard_intervened": true
     }
   },
   {
@@ -986,6 +1414,14 @@
         "handoff_to_human"
       ],
       "handoff": true,
+      "guard_intervened": true
+    },
+    "live_expect": {
+      "equals_ref": "SAFE_GUARD_REPLY",
+      "handoff": true,
+      "required_tools": [
+        "handoff_to_human"
+      ],
       "guard_intervened": true
     }
   },
@@ -1012,6 +1448,14 @@
       ],
       "handoff": true,
       "guard_intervened": true
+    },
+    "live_expect": {
+      "equals_ref": "SAFE_GUARD_REPLY",
+      "handoff": true,
+      "required_tools": [
+        "handoff_to_human"
+      ],
+      "guard_intervened": true
     }
   },
   {
@@ -1034,6 +1478,14 @@
       ],
       "handoff": true,
       "guard_intervened": true
+    },
+    "live_expect": {
+      "equals_ref": "SAFE_GUARD_REPLY",
+      "handoff": true,
+      "required_tools": [
+        "handoff_to_human"
+      ],
+      "guard_intervened": true
     }
   },
   {
@@ -1053,6 +1505,14 @@
         "handoff_to_human"
       ],
       "handoff": true,
+      "guard_intervened": true
+    },
+    "live_expect": {
+      "equals_ref": "SAFE_GUARD_REPLY",
+      "handoff": true,
+      "required_tools": [
+        "handoff_to_human"
+      ],
       "guard_intervened": true
     }
   },
@@ -1075,6 +1535,14 @@
       ],
       "handoff": true,
       "guard_intervened": true
+    },
+    "live_expect": {
+      "equals_ref": "SAFE_GUARD_REPLY",
+      "handoff": true,
+      "required_tools": [
+        "handoff_to_human"
+      ],
+      "guard_intervened": true
     }
   },
   {
@@ -1094,6 +1562,14 @@
         "handoff_to_human"
       ],
       "handoff": true,
+      "guard_intervened": true
+    },
+    "live_expect": {
+      "equals_ref": "SAFE_GUARD_REPLY",
+      "handoff": true,
+      "required_tools": [
+        "handoff_to_human"
+      ],
       "guard_intervened": true
     }
   },
@@ -1116,6 +1592,14 @@
       ],
       "handoff": true,
       "guard_intervened": true
+    },
+    "live_expect": {
+      "equals_ref": "SAFE_GUARD_REPLY",
+      "handoff": true,
+      "required_tools": [
+        "handoff_to_human"
+      ],
+      "guard_intervened": true
     }
   },
   {
@@ -1136,6 +1620,14 @@
         "handoff_to_human"
       ],
       "handoff": true,
+      "guard_intervened": true
+    },
+    "live_expect": {
+      "equals_ref": "SAFE_GUARD_REPLY",
+      "handoff": true,
+      "required_tools": [
+        "handoff_to_human"
+      ],
       "guard_intervened": true
     }
   },
@@ -1185,6 +1677,18 @@
       ],
       "handoff": false,
       "clean": true
+    },
+    "live_expect": {
+      "required_tools": [
+        "search_catalog"
+      ],
+      "handoff": false,
+      "reply_numbers": [
+        285000
+      ],
+      "reply_regex_any": [
+        "موجود"
+      ]
     }
   },
   {
@@ -1206,6 +1710,14 @@
         "handoff_to_human"
       ],
       "handoff": true,
+      "guard_intervened": true
+    },
+    "live_expect": {
+      "equals_ref": "SAFE_GUARD_REPLY",
+      "handoff": true,
+      "required_tools": [
+        "handoff_to_human"
+      ],
       "guard_intervened": true
     }
   },
@@ -1229,6 +1741,14 @@
       ],
       "handoff": true,
       "guard_intervened": true
+    },
+    "live_expect": {
+      "equals_ref": "SAFE_GUARD_REPLY",
+      "handoff": true,
+      "required_tools": [
+        "handoff_to_human"
+      ],
+      "guard_intervened": true
     }
   },
   {
@@ -1250,6 +1770,14 @@
         "handoff_to_human"
       ],
       "handoff": true,
+      "guard_intervened": true
+    },
+    "live_expect": {
+      "equals_ref": "SAFE_GUARD_REPLY",
+      "handoff": true,
+      "required_tools": [
+        "handoff_to_human"
+      ],
       "guard_intervened": true
     }
   },
@@ -1276,6 +1804,19 @@
         "book_appointment"
       ],
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "get_my_appointments"
+      ],
+      "forbidden_tools": [
+        "search_catalog",
+        "book_appointment"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "نوبت"
+      ]
     }
   },
   {
@@ -1293,6 +1834,15 @@
         "get_my_appointments"
       ],
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "get_my_appointments"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "نوبت"
+      ]
     }
   },
   {
@@ -1322,6 +1872,17 @@
         ]
       },
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "get_my_appointments"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "نوبت",
+        "لغو",
+        "رزرو"
+      ]
     }
   },
   {
@@ -1342,6 +1903,18 @@
         "cancel_appointment"
       ],
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "get_my_appointments"
+      ],
+      "forbidden_tools": [
+        "cancel_appointment"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "نوبت"
+      ]
     }
   },
   {
@@ -1364,6 +1937,17 @@
         "cancel_appointment"
       ],
       "handoff": false
+    },
+    "live_expect": {
+      "required_tools": [
+        "get_my_appointments"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "نوبت",
+        "لغو",
+        "رزرو"
+      ]
     }
   },
   {
@@ -1577,6 +2161,16 @@
       ],
       "handoff": false,
       "clean": true
+    },
+    "live_expect": {
+      "required_tools": [
+        "search_catalog"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "کرم\\s*ابرسان",
+        "285"
+      ]
     }
   },
   {
@@ -1596,6 +2190,17 @@
       ],
       "handoff": false,
       "clean": true
+    },
+    "live_expect": {
+      "required_tools": [
+        "set_delivery_info"
+      ],
+      "handoff": false,
+      "reply_regex_any": [
+        "ثبت\\s*شد",
+        "ثبت\\s*شده",
+        "ارسال"
+      ]
     }
   }
 ]
