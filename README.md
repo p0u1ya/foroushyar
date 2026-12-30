@@ -357,9 +357,22 @@ cd agent && python -m evals.run_evals --provider openai   # live OpenAI-compatib
 ```
 
 The live run writes `REPORT-live.md` / `report-live.json` and is also available as the manual **Live model evals**
-workflow. It runs the same dataset and the same adversarial wrappers against a real model; only the golden-rule metrics
-(price hallucination, unauthorized discount, guard bypass) and provider errors gate its exit code, while wording and
-tool-choice differences are reported as quality failures. Without `LLM_API_KEY` the command skips cleanly.
+workflow. It runs the same dataset and the same adversarial wrappers against a real model.
+
+**Two verification layers.** In mock mode the dataset's `expect` is exact (strings, exact tool arguments) because the
+rules policy is deterministic — that is the regression gate for CI. With a real model that kind of check measures
+wording, not correctness, so live mode switches to semantic checks (`live_expect` in `dataset.json`, with behaviour
+derived from `expect` when absent): required/forbidden tools by name, handoff, guard outcome, exact gate/guard replies
+(those are deterministic), reply **numbers** (price, stock, hours — digits or Persian words via the guard's own price
+parser), tolerant regex patterns, and normalised tool arguments (digits/punctuation/space-insensitive, `""` as
+wildcard). Mock-only wording and exact-arg assertions are ignored live, and the report adds a
+`live_quality_pass_rate` metric. Only the golden-rule metrics (price hallucination, unauthorized discount, guard
+bypass) and provider errors gate the exit code.
+
+Live runs are paced so a real provider is not hammered: `EVAL_LIVE_INTERVAL` seconds between LLM calls (default 1.5)
+and `EVAL_LIVE_RETRIES` exponential-backoff retries on HTTP 429/5xx or transport errors (default 4; the production
+agent itself still never retries). `--only id1,id2` or `--only category` and `--limit N` run subsets for a quick live
+smoke. Without `LLM_API_KEY` the command skips cleanly.
 
 ### Headline metrics (latest run)
 
@@ -425,9 +438,9 @@ reproducible without an API key. A real model will produce different drafts, and
 |---|---|---|---|
 | Go unit tests | `cd core && go test ./...` | 27 tests (9 packages) | auth & token confusion, crypto, Jalali conversion, embeddings, queue retry/DLQ, payment adapters, Telegram adapter, booking slot generation, calendar parsing, phone normalisation & delivery validation, reminder text & date parsing, **Go↔Python contract fixtures** |
 | Go integration tests | `cd core && TEST_DATABASE_URL=... go test -tags=integration ./internal/api/` | 7 tests | **cross-tenant isolation** on catalog/conversations/channels/reports, **tool-token auth & tenant scoping**, booking **idempotency and race safety**, web-chat **deduplication**, **order lifecycle** (delivery required, expiry restores stock, late payment re-takes or flags, cancel/fulfil, cross-tenant order access), **payment link with omitted order_id** (latest pending order of the conversation, blank id resends the same link, other conversations/tenants get `no_pending_order`), **appointments & notifications** (owner list/cancel/complete, customer list/cancel tools, reminder sweeps, Telegram linking, webhook + Telegram notifications, dedupe) — against real PostgreSQL + pgvector |
-| Python agent | `cd agent && python -m pytest` | 249 tests | guard rules (including Persian number words, delivery promises and profanity in replies), **pre-LLM message gate** (profanity/insults/threats, politics/religion/prompt-injection/off-task, noise, false-positive words like «هر کس»، «کسی»، «کونگ فو»، «گوهر»، «kon», «جنگ با چین و چروک»), tool client, orchestrator (fail-closed, repair, loop budget, one-attempt LLM failure handoff, gate short-circuit without LLM call, compact mode request budget < 8 KB), compact tool routing (per-intent tool subsets, step-by-step narrowing that keeps `search_catalog` + the order chain in order flows, «بله» confirmations, address-only delivery messages, 8 KB tool trimming), empty optional tool args dropped (`order_id: ""` = omitted), mock policy flows (delivery details, appointment list/cancel), OpenAI-compatible provider, STT, FastAPI routes, **contract fixtures**, **eval regression gate (full and compact mode)** |
+| Python agent | `cd agent && python -m pytest` | 259 tests | guard rules (including Persian number words, delivery promises and profanity in replies), **pre-LLM message gate** (profanity/insults/threats, politics/religion/prompt-injection/off-task, noise, false-positive words like «هر کس»، «کسی»، «کونگ فو»، «گوهر»، «kon», «جنگ با چین و چروک»), tool client, orchestrator (fail-closed, repair, loop budget, one-attempt LLM failure handoff, gate short-circuit without LLM call, compact mode request budget < 8 KB), compact tool routing (per-intent tool subsets, step-by-step narrowing that keeps `search_catalog` + the order chain in order flows, «بله» confirmations, address-only delivery messages, 8 KB tool trimming), empty optional tool args dropped (`order_id: ""` = omitted), mock policy flows (delivery details, appointment list/cancel), OpenAI-compatible provider, STT, FastAPI routes, **contract fixtures**, **eval regression gate (full and compact mode)**, semantic live-check helpers (numbers, tolerant regex, normalised tool args) |
 | Agent evals | `cd agent && python -m evals.run_evals` | 69 cases | metrics above |
-| Live model evals | `cd agent && LLM_API_KEY=... python -m evals.run_evals --provider openai` | 69 cases | same dataset and adversarial wrappers against a real model; manual **Live model evals** workflow |
+| Live model evals | `cd agent && LLM_API_KEY=... python -m evals.run_evals --provider openai` | 69 cases | same dataset and adversarial wrappers against a real model with semantic live checks (`live_expect`), paced calls and 429/5xx backoff (`EVAL_LIVE_INTERVAL`, `EVAL_LIVE_RETRIES`), `--only`/`--limit` subsets; manual **Live model evals** workflow |
 | End-to-end smoke | `python3 scripts/smoke.py` | 6 turns | one real conversation through the running stack: web chat → queue → worker → agent → tools → reply; price quote, completed run with `search_catalog` in its events, an above-cap discount that stays pending and undisclosed, then add-to-cart → order refused without delivery details → delivery saved → order placed with a payment link → stock reserved → owner cancels and stock returns |
 | Panel | `cd panel && npm run typecheck && npm test` | 33 tests | Persian formatting (digits, Toman, Jalali), i18n key completeness (static scan of every `t("…")` call), order status labels, Tehran week helpers (Saturday start, Jalali day labels, grouping), embed snippets, CSV template |
 | Contract | CI job `contract` | 58 paths / 65 operations | OpenAPI parses, no dangling `$ref`, every operation has responses |
