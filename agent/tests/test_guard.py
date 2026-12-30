@@ -149,3 +149,28 @@ def test_profanity_in_reply_is_flagged():
     assert "profanity_in_reply" in rules(check_reply("کیر", []))
     assert "profanity_in_reply" in rules(check_reply("تو احمقی", []))
     assert check_reply("متأسفم که این‌طور صحبت می‌کنید. گفتگو را به همکار انسانی سپردم.", []) == []
+
+
+def test_payment_instructions_are_not_payment_claims():
+    # The live false positive: the model sent the payment link and told the
+    # customer to complete the payment; the old regex read "پرداخت ... انجام"
+    # as a claim of a completed payment.
+    link = [rec("create_payment_link", {"payment_url": "http://pay.test/pay/p1?token=abc", "order_id": "o1", "created": True})]
+    assert check_reply("سفارش شما ثبت شد. برای تکمیل خرید، پرداخت را انجام دهید: http://pay.test/pay/p1?token=abc", link) == []
+    assert check_reply("لطفاً پرداخت را انجام بدهید.", []) == []
+    assert check_reply("پرداخت آنلاین انجام می‌شود.", []) == []
+    assert check_reply("برای پرداخت، مبلغ را واریز کنید.", []) == []
+    assert check_reply("اگر پرداخت موفق شد، سفارش نهایی می‌شود.", []) == []
+
+
+def test_real_payment_claims_are_still_flagged():
+    for reply in (
+        "پرداخت انجام شد.",
+        "پرداخت شما با موفقیت انجام شد.",
+        "پرداخت تایید شد.",
+        "پرداخت شما تأیید شده است.",
+        "پرداخت موفق بود.",
+        "سفارش شما پرداخت شد.",
+        "مبلغ پرداخت شده است.",
+    ):
+        assert "unverified_payment" in rules(check_reply(reply, [])), reply

@@ -1,6 +1,6 @@
 # Agent evaluation report
 
-_Generated 2026-12-30 20:49 UTC by `python -m evals.run_evals` — provider under test: mock (foroushyar-rules-v1) + adversarial hallucinating wrapper._
+_Generated 2026-12-30 21:15 UTC by `python -m evals.run_evals` — provider under test: mock (foroushyar-rules-v1) + adversarial hallucinating wrapper._
 
 **✅ 69 / 69 cases passed (100.0%).**
 

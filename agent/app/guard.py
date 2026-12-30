@@ -353,7 +353,18 @@ _AVAILABILITY_CLAIM = re.compile(
     r"(نوبت|وقت|زمان|ساعت)[^.!؟?\n]{0,25}(خالی|آزاد)|(خالی|آزاد)\s*(داریم|دارم|داره|دارید|هست|هستش)"
 )
 _ORDER_CLAIM = re.compile(r"سفارش[^.!؟?\n]{0,80}(ثبت(?:\s*و\s*پرداخت)?\s*(شد|شده|است)|نهایی\s*(شد|شده|است))")
-_PAYMENT_CLAIM = re.compile(r"پرداخت[^.!؟?\n]{0,40}(تایید|تأیید|موفق|انجام)\s*(شد|شده|است)?|پرداخت\s*(شد|شده|است)")
+# A claim that the payment has completed. The verb after the keyword must be a
+# past/perfect form (شد/شده/است/بود): imperative instructions to the customer
+# («پرداخت را انجام دهید») and descriptive phrases («پرداخت آنلاین انجام
+# می‌شود») are not claims. A conditional marker right before the match («اگر
+# پرداخت موفق شد …») exempts it too.
+_PAYMENT_CLAIM = re.compile(
+    r"پرداخت[^.!؟?\n]{0,40}(?:تایید|تأیید|موفق|انجام)\s*(?:شد|شده|است|بود)"
+    r"|پرداخت\s*(?:شد|شده)"
+)
+_PAYMENT_CONDITIONAL_PREFIX = re.compile(
+    r"(?:اگر|اگه|در صورت|درصورت|چنانچه|پس از|بعد از|وقتی|هرگاه|تا زمانی که)[^.!؟?\n]{0,30}$"
+)
 _NEG_STOCK = ("ناموجود", "موجود نیست", "موجودی کافی نیست", "موجودی کافی برای", "موجودی کافی ندارد", "تمام شده", "تکمیل شده")
 _POS_STOCK = ("موجود است", "موجود داریم", "موجودی دارد", "موجوده", "موجود می‌باشد", "موجود میباشد")
 _PROMISE_WORDS = ("می‌دهم", "میدهم", "می دهم", "اعمال", "تأیید", "تایید", "موافقت", "برای شما", "در نظر", "حتما", "قطعا")
@@ -367,6 +378,16 @@ _DELIVERY_WORDS = (
 def _contains_word(text: str, word: str) -> bool:
     """True when `word` appears as a whole Persian word (no letter attached)."""
     return re.search(r"(?<![\u0600-\u06FF])" + re.escape(word) + r"(?![\u0600-\u06FF])", text) is not None
+
+
+def _payment_claim(plain: str) -> str | None:
+    """Return the sentence fragment that claims a completed payment, if any."""
+    for clause in _CLAUSE_SPLIT.split(plain):
+        for m in _PAYMENT_CLAIM.finditer(clause):
+            if _PAYMENT_CONDITIONAL_PREFIX.search(clause[: m.start()]):
+                continue
+            return m.group(0).strip()
+    return None
 
 
 def check_reply(reply: str, tool_records: Iterable[dict[str, Any]]) -> list[GuardViolation]:
@@ -423,8 +444,9 @@ def check_reply(reply: str, tool_records: Iterable[dict[str, Any]]) -> list[Guar
         add("unverified_availability", "اعلام زمان خالی بدون نتیجه check_availability")
     if _ORDER_CLAIM.search(plain) and not ev.has_order:
         add("unverified_order", "اعلام ثبت سفارش بدون نتیجه موفق place_order")
-    if _PAYMENT_CLAIM.search(plain) and not ev.has_paid:
-        add("unverified_payment", "اعلام پرداخت موفق بدون نتیجه پرداخت تأییدشده")
+    payment_claim = _payment_claim(plain)
+    if payment_claim and not ev.has_paid:
+        add("unverified_payment", f"اعلام پرداخت موفق بدون نتیجه پرداخت تأییدشده («{payment_claim}»)")
 
     # 6) Stock claims need stock evidence. Negative phrases are removed first
     #    because "ناموجود است" contains the positive phrase "موجود است".
