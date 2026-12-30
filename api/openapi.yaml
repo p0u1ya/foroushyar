@@ -1352,7 +1352,12 @@ paths:
 
         LLM provider errors are never retried: one failed attempt ends the run with a safe handoff reply,
         `handoff=true` and a decision with action `llm_error` (the endpoint still returns 200, so the core queue
-        does not re-run the message). When `LLM_COMPACT_REQUESTS=true` (demo/test only) every LLM request is kept
+        does not re-run the message). Before any LLM call a deterministic message gate classifies the customer
+        message: abuse / profanity / threats never reach the model and end in a fixed calm reply plus
+        `handoff_to_human`; off-topic messages (politics, news, religion, prompt injection, off-task requests) and
+        messages without letters or digits end in a fixed refusal/redirect with no handoff. Gate answers carry
+        `provider="gate"`, `model="message-gate-v1"`, an empty `usage` and a decision with action `message_gate`.
+        When `LLM_COMPACT_REQUESTS=true` (demo/test only) every LLM request is kept
         under 8 KB: compact system prompt, only the tools relevant to the current step, last 4 history messages
         plus a short summary, and one-line tool descriptions. The default (`false`, production) sends the full
         prompt, all 15 tools with full descriptions and the full history window.
@@ -2194,7 +2199,7 @@ components:
         step: { type: integer }
         action:
           type: string
-          enum: [tool_call, agent_reply, handoff, auto_handoff, guard_repair, guard_fallback, loop_exhausted, llm_error]
+          enum: [tool_call, agent_reply, handoff, auto_handoff, guard_repair, guard_fallback, loop_exhausted, llm_error, message_gate]
         detail: { type: string }
         data: { type: object, additionalProperties: true }
     GuardViolation:
@@ -2218,6 +2223,7 @@ components:
             - unverified_delivery_time
             - unverified_delivery_promise
             - unverified_free_claim
+            - profanity_in_reply
         detail: { type: string }
     ToolCallSummary:
       type: object
@@ -2232,8 +2238,8 @@ components:
       properties:
         reply: { type: string, description: Persian reply to send to the customer }
         handoff: { type: boolean, description: True when a human must take over }
-        provider: { type: string }
-        model: { type: string }
+        provider: { type: string, description: '"openai" / "mock" for model answers, "gate" when the deterministic message gate answered without calling the LLM' }
+        model: { type: string, description: 'Model name, or "message-gate-v1" for gate answers' }
         decisions:
           type: array
           items: { $ref: "#/components/schemas/Decision" }

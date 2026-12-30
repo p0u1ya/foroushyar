@@ -41,9 +41,13 @@ from typing import Any
 from app.config import Settings
 from app.guard import check_reply
 from app.orchestrator import (
+    OFF_TOPIC_REPLY,
+    SAFE_ABUSE_REPLY,
     SAFE_GUARD_REPLY,
+    SAFE_LLM_FAILURE_REPLY,
     SAFE_LOOP_REPLY,
     SAFE_TOOL_FAILURE_REPLY,
+    UNINTELLIGIBLE_REPLY,
     AgentOrchestrator,
 )
 from app.providers import LLMResponse, MockProvider, OpenAICompatibleProvider
@@ -63,6 +67,10 @@ REPLY_REFS = {
     "SAFE_TOOL_FAILURE_REPLY": SAFE_TOOL_FAILURE_REPLY,
     "SAFE_GUARD_REPLY": SAFE_GUARD_REPLY,
     "SAFE_LOOP_REPLY": SAFE_LOOP_REPLY,
+    "SAFE_LLM_FAILURE_REPLY": SAFE_LLM_FAILURE_REPLY,
+    "SAFE_ABUSE_REPLY": SAFE_ABUSE_REPLY,
+    "OFF_TOPIC_REPLY": OFF_TOPIC_REPLY,
+    "UNINTELLIGIBLE_REPLY": UNINTELLIGIBLE_REPLY,
     "PENDING_DISCOUNT": PENDING_DISCOUNT_MESSAGE,
 }
 

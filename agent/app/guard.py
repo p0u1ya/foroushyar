@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
+from .message_gate import contains_profanity
 from .schemas import GuardViolation
 
 TEHRAN = ZoneInfo("Asia/Tehran")
@@ -453,4 +454,9 @@ def check_reply(reply: str, tool_records: Iterable[dict[str, Any]]) -> list[Guar
                 add("unverified_delivery_promise", f"وعده «{word}» در سیاست ارسال ثبت‌شده نیست")
     if _contains_word(plain, "رایگان") and not ev.mentions_free:
         add("unverified_free_claim", "اعلام رایگان بودن بدون شواهد در خروجی ابزارها")
+
+    # 9) The reply itself must never contain profanity, insults or threats,
+    #    whatever the customer wrote.
+    if contains_profanity(reply):
+        add("profanity_in_reply", "پاسخ حاوی الفاظ نامناسب است")
     return violations

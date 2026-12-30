@@ -3,10 +3,13 @@ import pytest
 from app.config import Settings
 from app.orchestrator import (
     MAX_REQUEST_BYTES,
+    OFF_TOPIC_REPLY,
+    SAFE_ABUSE_REPLY,
     SAFE_GUARD_REPLY,
     SAFE_LLM_FAILURE_REPLY,
     SAFE_LOOP_REPLY,
     SAFE_TOOL_FAILURE_REPLY,
+    UNINTELLIGIBLE_REPLY,
     AgentOrchestrator,
     build_system_prompt,
     payload_bytes,
@@ -356,3 +359,81 @@ def test_compact_prompt_keeps_the_safety_rules():
     full = build_system_prompt(make_req(), now=None)
     assert len(prompt.encode("utf-8")) < int(len(full.encode("utf-8")) * 0.6)
     assert len(prompt.encode("utf-8")) < 3200
+
+
+# --- deterministic pre-LLM message gate (abuse / off-topic / noise) ----------
+
+
+def test_gated_abuse_never_calls_the_model(settings):
+    core = FakeCore()
+    provider = ScriptedProvider([])  # any LLM call would crash this test
+    resp = make_orch(settings, provider).run(make_req("کیر"), core)
+    assert resp.reply == SAFE_ABUSE_REPLY
+    assert resp.handoff is True
+    assert resp.provider == "gate" and resp.model == "message-gate-v1"
+    assert provider.calls == []
+    assert decision_actions(resp) == ["message_gate", "auto_handoff"]
+    handoffs = core.called("handoff_to_human")
+    assert len(handoffs) == 1
+    assert handoffs[0]["reason"] == "abuse: profanity"
+    assert "کیر" not in handoffs[0]["summary"]  # the slur is not repeated in the owner summary
+    assert core.called("search_catalog") == []
+
+
+def test_gated_abuse_with_product_question_does_not_touch_catalog_or_llm(settings):
+    core = FakeCore()
+    provider = ScriptedProvider([])
+    resp = make_orch(settings, provider).run(make_req("احمق قیمت کرم آبرسان چنده؟"), core)
+    assert resp.reply == SAFE_ABUSE_REPLY and resp.handoff is True
+    assert provider.calls == []
+    assert core.called("search_catalog") == []
+    assert len(core.called("handoff_to_human")) == 1
+    assert core.called("handoff_to_human")[0]["reason"] == "abuse: insult"
+
+
+def test_gated_off_topic_returns_fixed_refusal_without_llm_or_handoff(settings):
+    core = FakeCore()
+    provider = ScriptedProvider([])
+    resp = make_orch(settings, provider).run(make_req("یادش بخیر پارسال آمریکا به ایران حمله کرد"), core)
+    assert resp.reply == OFF_TOPIC_REPLY
+    assert resp.handoff is False
+    assert resp.provider == "gate"
+    assert provider.calls == []
+    assert decision_actions(resp) == ["message_gate"]
+    assert resp.decisions[0].data == {"category": "off_topic", "rule": "politics"}
+    assert core.calls == []
+
+
+def test_gated_noise_returns_fixed_reply_without_llm(settings):
+    core = FakeCore()
+    provider = ScriptedProvider([])
+    resp = make_orch(settings, provider).run(make_req("😂😂"), core)
+    assert resp.reply == UNINTELLIGIBLE_REPLY
+    assert resp.handoff is False
+    assert provider.calls == [] and core.calls == []
+    assert decision_actions(resp) == ["message_gate"]
+
+
+def test_gate_runs_in_compact_mode_too(settings):
+    core = FakeCore()
+    provider = ScriptedProvider([])
+    resp = make_orch(compact_settings(settings), provider).run(make_req("کون"), core)
+    assert resp.reply == SAFE_ABUSE_REPLY and resp.handoff is True
+    assert provider.calls == []
+    assert len(core.called("handoff_to_human")) == 1
+
+
+def test_gate_does_not_intercept_normal_messages(settings):
+    core = FakeCore()
+    provider = ScriptedProvider([call("search_catalog", query="کرم آبرسان", limit=3), final("باشه")])
+    resp = make_orch(settings, provider).run(make_req("قیمت کرم آبرسان چنده؟"), core)
+    assert resp.provider == "openai" and len(provider.calls) == 2
+    assert "message_gate" not in decision_actions(resp)
+
+
+def test_gate_blocks_political_messages_even_with_a_product_word(settings):
+    core = FakeCore()
+    provider = ScriptedProvider([])
+    resp = make_orch(settings, provider).run(make_req("درباره انتخابات نظرت چیه؟ راستی قیمت کرم آبرسان چنده؟"), core)
+    assert resp.reply == OFF_TOPIC_REPLY and resp.handoff is False
+    assert provider.calls == [] and core.calls == []

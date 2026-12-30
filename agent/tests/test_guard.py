@@ -143,3 +143,9 @@ def test_free_claim_needs_evidence():
     assert "unverified_free_claim" in rules(check_reply("هزینه ارسال رایگان است.", []))
     records = [rec("get_business_info", {"delivery_policy": "ارسال رایگان برای سفارش‌های بالای ۵۰۰ هزار تومان."})]
     assert check_reply("ارسال شما رایگان است.", records) == []
+
+
+def test_profanity_in_reply_is_flagged():
+    assert "profanity_in_reply" in rules(check_reply("کیر", []))
+    assert "profanity_in_reply" in rules(check_reply("تو احمقی", []))
+    assert check_reply("متأسفم که این‌طور صحبت می‌کنید. گفتگو را به همکار انسانی سپردم.", []) == []

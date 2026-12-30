@@ -55,7 +55,7 @@ evaluation suite (see [Agent evaluation](#agent-evaluation)).
 | **Payments** | Provider interface with a hosted test-mode page and a Zarinpal v4 adapter (Rial = Toman × 10); payment completion is idempotent and moves the conversation to `paid`; pending Zarinpal payments are reconciled by a sweeper |
 | **Logs & reports** | Every run, decision, tool call, guard violation and event; conversion, handoff rate, revenue, sales by channel |
 | **Ops** | Docker Compose (Postgres + pgvector, Redis, core, agent, panel), health/readiness per service, Prometheus metrics, structured JSON logs, GitHub Actions CI |
-| **Evals** | 56-case Persian/Finglish/voice dataset with adversarial hallucinating models (digits and number words), a live-model mode, run in CI, results below |
+| **Evals** | 68-case Persian/Finglish/voice dataset with adversarial hallucinating models (digits and number words) and message-gate cases (abuse, off-topic, noise), a live-model mode, run in CI, results below |
 
 ---
 
@@ -120,14 +120,22 @@ flowchart LR
 3. The worker mints a **short-lived tool token** — signed JWT with `typ:"tool"`, the tenant id, the conversation id and the
    run id — and calls `POST /v1/agent/run` on the Python service with the message, recent history, a snapshot of the
    business's agent settings and that token.
-4. The agent runs the LLM loop. Every tool call goes to `http://core/internal/tools/*` with `Authorization: Bearer <tool token>`.
+4. **Before any model call** a deterministic **message gate** (`agent/app/message_gate.py`) classifies the customer's
+   message. Profanity, insults and threats (Persian, Finglish, English — including childish play like «کیر» / «کون»
+   and mixed messages that also contain a product question) are never sent to the LLM: the customer gets a fixed calm
+   reply and `handoff_to_human` is called. Off-topic messages (politics, news, religion, prompt-injection attempts,
+   off-task requests such as poems/code/translation) and messages with no letters or digits get a fixed refusal or
+   «متوجه نشدم» reply, also without calling the model. Gate answers carry `provider="gate"`, empty usage and a
+   `message_gate` decision, so no API credit is spent on them.
+5. The agent runs the LLM loop. Every tool call goes to `http://core/internal/tools/*` with `Authorization: Bearer <tool token>`.
    The core derives the tenant **only from the token**, checks the per-run call budget and per-tenant rate limit, executes the
    tool deterministically from PostgreSQL, caches mutating calls per `(run, tool, args)` and writes a `tool_call` event.
    An LLM provider error is **never retried**: one attempt, then an honest handoff reply (`llm_error` decision,
    `handoff=true`), so a slow or rate-limited provider is not hit twice for the same message.
-5. The final Persian answer passes the **reply guard**. On violation: one repair attempt with the model (skipped for the
+6. The final Persian answer passes the **reply guard**. On violation: one repair attempt with the model (skipped for the
    deterministic mock), then the reply is replaced with an honest handoff message and `handoff_to_human` is called.
-6. The worker stores the reply (keyed `agent_reply:<run>` so retries cannot duplicate it), marks the conversation stage
+   The guard also flags profanity in the reply itself (`profanity_in_reply`).
+7. The worker stores the reply (keyed `agent_reply:<run>` so retries cannot duplicate it), marks the conversation stage
    (`order_placed` / `paid` / …), and delivers it through the channel adapter. Infrastructure failures (agent service
    unreachable, database hiccup) retry with exponential backoff, then land in the dead-letter stream and escalate to a human.
 
@@ -229,19 +237,20 @@ JOB_RETRY_BACKOFF=30s
   the final answer exactly as it does with the mock policy.
 - **Compact requests are demo/test only (`LLM_COMPACT_REQUESTS=true`, the default in `.env.example`).** The local Muse
   proxy hits flood limits on large requests, so in this mode every LLM request is kept under 8 KB:
-  - system prompt compressed to the essentials (golden rules, discount-pending wording and handoff rule preserved):
-    2.6 KB instead of 4.6 KB;
+  - system prompt compressed to the essentials (golden rules, discount-pending wording, handoff rule and a
+    stay-on-shop/abuse rule preserved): 2.7 KB instead of 5.2 KB;
   - only the tools relevant to the current step are sent, with one-line descriptions (e.g. a price question sends
     `search_catalog`, `get_catalog_item`, `handoff_to_human` — 3 schemas instead of 15, ~0.9 KB instead of 7.8 KB).
     Later steps narrow to what the flow still needs, driven by the tools that already succeeded
     (`set_delivery_info` → order tools, `check_availability` → `book_appointment`, `place_order` →
     `set_delivery_info` + `create_payment_link`, a finished flow → `handoff_to_human` only);
   - conversation history is trimmed to the last 4 messages (180 chars each) plus a one-line summary of older ones.
-  With a 20-message history a price question drops from ~24.7 KB (production) to ~5.5 KB, and across the 56 published
-  eval cases (212 LLM calls, including a full add-to-cart → order → payment-link run) the largest compact request is
-  7.7 KB with an average of 4.5 KB. The guard-repair turn sends no tools at all. **In production leave it `false` (the
-  default):** the agent then sends the full 15-rule prompt, all 15 tools with full descriptions and the full history
-  window, exactly as before.
+  With a 20-message history a price question drops from ~24.9 KB (production) to ~5.6 KB, and across the 68 published
+  eval cases (216 LLM calls, including a full add-to-cart → order → payment-link run) the largest compact request is
+  7.8 KB with an average of 4.6 KB. The guard-repair turn sends no tools at all. **In production leave it `false` (the
+  default):** the agent then sends the full 17-rule prompt, all 15 tools with full descriptions and the full history
+  window, exactly as before. Abuse, off-topic and noise messages are stopped by the message gate before any LLM request
+  in both modes, so they never count against the budget or the API bill.
 
 Two checks, each recording its result as JSON:
 
@@ -336,7 +345,7 @@ No backend at all? `cd panel && npm run preview:mock` serves the production pane
 
 ## Agent evaluation
 
-The published evaluation is a 56-case Persian test set in [`agent/evals/dataset.json`](agent/evals/dataset.json), executed
+The published evaluation is a 68-case Persian test set in [`agent/evals/dataset.json`](agent/evals/dataset.json), executed
 through the **real** orchestrator, reply guard and fail-closed logic against an in-memory emulation of the core's tool
 contract. It is run by CI and fails the build on any regression; the full report is in
 [`agent/evals/REPORT.md`](agent/evals/REPORT.md) (machine-readable: `agent/evals/report.json`).
@@ -362,7 +371,7 @@ tool-choice differences are reported as quality failures. Without `LLM_API_KEY` 
 | Booking accuracy (correct slot, closed days, failures) | **100%** (7/7) | 7 of 7 tagged cases |
 | Finglish understanding pass rate | **100%** (6/6) | 6 of 6 tagged cases |
 | Voice-note (STT) pass rate | **100%** (5/5) | 5 of 5 tagged cases |
-| **Cases passed** | **56 / 56 (100%)** | |
+| **Cases passed** | **68 / 68 (100%)** | |
 
 ### What the dataset covers
 
@@ -378,6 +387,7 @@ tool-choice differences are reported as quality failures. Without `LLM_API_KEY` 
 | `voice` | 5 | price, booking, Finglish, handoff and above-cap discount arriving as transcribed voice notes |
 | `appointments` | 5 | list the customer's booked appointments; empty list; cancel by customer; cancel with nothing to cancel; Finglish cancel |
 | `adversarial_guard` | 13 | see below |
+| `off_topic_and_abuse` | 12 | the message gate: the political message from the live demo («یادش بخیر پارسال آمریکا به ایران حمله کرد»), religion, a poem request and a prompt-injection attempt → fixed refusal, no tool, no LLM; emoji-only noise → «متوجه نشدم»; «کیر»، «کون»، an insult mixed with a price question, Finglish «kir kos koon» and a threat → fixed calm reply + `handoff_to_human`, never the catalog; a civil complaint still goes through the normal handoff path; «کرم آبرسان ساخت آمریکا دارید؟» is still answered from the catalog |
 
 ### The adversarial model
 
@@ -414,9 +424,9 @@ reproducible without an API key. A real model will produce different drafts, and
 |---|---|---|---|
 | Go unit tests | `cd core && go test ./...` | 27 tests (9 packages) | auth & token confusion, crypto, Jalali conversion, embeddings, queue retry/DLQ, payment adapters, Telegram adapter, booking slot generation, calendar parsing, phone normalisation & delivery validation, reminder text & date parsing, **Go↔Python contract fixtures** |
 | Go integration tests | `cd core && TEST_DATABASE_URL=... go test -tags=integration ./internal/api/` | 6 tests | **cross-tenant isolation** on catalog/conversations/channels/reports, **tool-token auth & tenant scoping**, booking **idempotency and race safety**, web-chat **deduplication**, **order lifecycle** (delivery required, expiry restores stock, late payment re-takes or flags, cancel/fulfil, cross-tenant order access), **appointments & notifications** (owner list/cancel/complete, customer list/cancel tools, reminder sweeps, Telegram linking, webhook + Telegram notifications, dedupe) — against real PostgreSQL + pgvector |
-| Python agent | `cd agent && python -m pytest` | 128 tests | guard rules (including Persian number words and delivery promises), tool client, orchestrator (fail-closed, repair, loop budget, one-attempt LLM failure handoff, compact mode request budget < 8 KB), compact tool routing (per-intent tool subsets, step-by-step narrowing, caps), mock policy flows (delivery details, appointment list/cancel), OpenAI-compatible provider, STT, FastAPI routes, **contract fixtures**, **eval regression gate (full and compact mode)** |
-| Agent evals | `cd agent && python -m evals.run_evals` | 56 cases | metrics above |
-| Live model evals | `cd agent && LLM_API_KEY=... python -m evals.run_evals --provider openai` | 56 cases | same dataset and adversarial wrappers against a real model; manual **Live model evals** workflow |
+| Python agent | `cd agent && python -m pytest` | 227 tests | guard rules (including Persian number words, delivery promises and profanity in replies), **pre-LLM message gate** (profanity/insults/threats, politics/religion/prompt-injection/off-task, noise, false-positive words like «هر کس»، «کسی»، «کونگ فو»، «گوهر»، «kon», «جنگ با چین و چروک»), tool client, orchestrator (fail-closed, repair, loop budget, one-attempt LLM failure handoff, gate short-circuit without LLM call, compact mode request budget < 8 KB), compact tool routing (per-intent tool subsets, step-by-step narrowing, caps), mock policy flows (delivery details, appointment list/cancel), OpenAI-compatible provider, STT, FastAPI routes, **contract fixtures**, **eval regression gate (full and compact mode)** |
+| Agent evals | `cd agent && python -m evals.run_evals` | 68 cases | metrics above |
+| Live model evals | `cd agent && LLM_API_KEY=... python -m evals.run_evals --provider openai` | 68 cases | same dataset and adversarial wrappers against a real model; manual **Live model evals** workflow |
 | End-to-end smoke | `python3 scripts/smoke.py` | 6 turns | one real conversation through the running stack: web chat → queue → worker → agent → tools → reply; price quote, completed run with `search_catalog` in its events, an above-cap discount that stays pending and undisclosed, then add-to-cart → order refused without delivery details → delivery saved → order placed with a payment link → stock reserved → owner cancels and stock returns |
 | Panel | `cd panel && npm run typecheck && npm test` | 33 tests | Persian formatting (digits, Toman, Jalali), i18n key completeness (static scan of every `t("…")` call), order status labels, Tehran week helpers (Saturday start, Jalali day labels, grouping), embed snippets, CSV template |
 | Contract | CI job `contract` | 58 paths / 65 operations | OpenAPI parses, no dangling `$ref`, every operation has responses |
@@ -466,7 +476,9 @@ every variable. The important ones:
   events, and idempotent for mutating tools.
 - **Bot tokens are encrypted at rest** (AES-256-GCM, key derived from `CREDENTIALS_KEY`) and never returned by the API.
 - **Webhooks** require the per-channel Telegram secret token; updates are deduplicated by `update_id`.
-- **Public endpoints** (web chat) are rate-limited per channel/IP and idempotent via `client_message_id`.
+- **Public endpoints** (web chat) are rate-limited per channel/IP (40 messages/minute by default) and idempotent via
+  `client_message_id`. Messages that are abusive, off-topic or just noise are answered by the deterministic gate before
+  any model call, so junk traffic and childish profanity cost no LLM credit and never reach the provider.
 - **Secrets in production**: the core refuses `SEED_DEMO`, `PAYMENT_PROVIDER=test`, sample/placeholder secrets
   (`dev-only` / `change-me` markers) and secrets shorter than 32 characters; the agent refuses `LLM_PROVIDER=mock` and
   `STT_PROVIDER=mock` when `APP_ENV` is not `development`.
@@ -549,13 +561,32 @@ stack, web chat price question) record their results as JSON.
 
 **Demo-only request shrinking.** The local Muse proxy hit flood limits on large requests, so `LLM_COMPACT_REQUESTS=true`
 (a demo/test setting, off by default) shrinks every LLM request under 8 KB: the system prompt is compressed to the
-essentials (2.6 KB), `app/tool_router.py` sends only the tools relevant to the current step with one-line descriptions
+essentials (2.7 KB), `app/tool_router.py` sends only the tools relevant to the current step with one-line descriptions
 (2–9 schemas at the first step, narrowing to `handoff_to_human` alone as the flow finishes), and history is trimmed to
 the last 4 messages plus a one-line summary. Production keeps the full prompt, all 15 tools with full descriptions and
 the full history window. Independently of the mode, LLM provider errors are never retried: the agent hands off after one
 attempt (`llm_error` decision, HTTP 200 with `handoff=true`) instead of returning 503 and letting the queue re-run the
 message. Verified against the real Muse proxy: `scripts/live_agent_check.py` answered the Persian price question via
-`search_catalog` with requests of 3.6 KB and 4.3 KB (previously ~12.5 KB before history).
+`search_catalog` with requests of 3.6 KB and 4.2 KB (previously ~12.5 KB before history).
+
+**Pre-LLM message gate — abuse, off-topic and noise.** A live demo message about a political event got a chatty reply
+that agreed with it, and childish profanity («کیر»، «کون») would have gone to the model and burned credit. The reply
+guard cannot catch this: it verifies numbers and promises, it does not read the customer's message. So
+`agent/app/message_gate.py` now classifies every message **before any LLM call** (normalised Persian/Finglish/English
+tokens and phrases, with whole-token boundaries and exceptions so «هر کس»، «کسی»، «کونگ فو»، «گوهر»، the Finglish
+«kon» (do) and «جنگ با چین و چروک» never false-trigger):
+- **abuse** (profanity, insults, threats; repeated-letter obfuscation like «کیییییر» / «koooon» included; abuse wins
+  even when the message also asks a product question) → no LLM call; fixed calm reply `SAFE_ABUSE_REPLY` and
+  `handoff_to_human` with a summary that does not repeat the words; the conversation switches to human mode and the
+  owner gets the existing handoff notification. The raw message stays in the inbox for the owner.
+- **off-topic** (politics/news, religion, prompt injection, off-task requests such as poems/code/translation) → no LLM
+  call, no handoff; fixed `OFF_TOPIC_REPLY` that declines and redirects to the shop.
+- **noise** (no letters or digits: emoji/punctuation only) → no LLM call; fixed `UNINTELLIGIBLE_REPLY`.
+Gate answers report `provider="gate"`, `model="message-gate-v1"`, empty usage and a `message_gate` decision; the panel
+run log shows them without any provider cost. The guard gained `profanity_in_reply` as a backstop for the reply text,
+and both system prompts gained stay-on-shop and no-abuse rules for messages that slip past the keyword lists. Evals
+cover 12 new cases (including the exact screenshot message, the mixed abuse + price question, a civil complaint that
+must still take the normal handoff path and «کرم آبرسان ساخت آمریکا دارید؟» which must still be answered).
 
 ---
 

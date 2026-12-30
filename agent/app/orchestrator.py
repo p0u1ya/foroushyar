@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 from .config import Settings
 from .guard import TEHRAN, check_reply
+from .message_gate import GateDecision, classify_message
 from .providers import LLMProvider, ProviderError
 from .schemas import Decision, GuardViolation, HistoryMessage, RunRequest, RunResponse, ToolCallSummary
 from .tool_router import select_tools
@@ -35,6 +36,14 @@ SAFE_GUARD_REPLY = (
 )
 SAFE_LOOP_REPLY = "برای پاسخ دقیق به این مورد، گفتگو را به همکارم سپردم تا بررسی کند و به‌زودی پاسخ دهد."
 SAFE_LLM_FAILURE_REPLY = "متأسفانه الان امکان پاسخ‌دهی خودکار نیست. گفتگو را به همکارم سپردم تا سریع‌تر کمکتان کند."
+# Deterministic message-gate replies (no LLM call is made for these).
+SAFE_ABUSE_REPLY = (
+    "متأسفم که این‌طور صحبت می‌کنید. من فقط برای کمک به سفارش و محصولات اینجا هستم؛ گفتگو را به همکار انسانی سپردم تا پیگیری کند."
+)
+OFF_TOPIC_REPLY = "متأسفانه درباره این موضوع نمی‌توانم صحبت کنم؛ من فقط درباره محصولات، سفارش و نوبت‌های همین فروشگاه کمکتان می‌کنم."
+UNINTELLIGIBLE_REPLY = "پیامتان را متوجه نشدم. لطفاً بفرمایید درباره چه محصولی یا چه سفارشی کمکتان کنم."
+GATE_PROVIDER = "gate"
+GATE_MODEL = "message-gate-v1"
 
 # Request-size budget for compact mode (bytes of the serialised messages + tools payload).
 MAX_REQUEST_BYTES = 8192
@@ -67,18 +76,19 @@ def build_system_prompt(
     now = now or datetime.now(TEHRAN)
     tone = _TONE.get(req.settings.tone, _TONE["friendly"])
     if compact:
-        prompt = f"""تو «فروش‌یار»، دستیار فروش و نوبت‌دهی «{req.settings.business_name}» هستی. کوتاه، محترمانه و فقط فارسی جواب بده؛ نام ابزار، JSON و شناسه داخلی را نشان نده. لحن: {tone}
+        prompt = f"""تو «فروش‌یار»، دستیار فروش و نوبت‌دهی «{req.settings.business_name}» هستی. کوتاه، محترمانه، فقط فارسی؛ نام ابزار، JSON و شناسه داخلی را نشان نده. لحن: {tone}
 
 قواعد طلایی (هرگز نقض نکن):
-۱) هیچ قیمت، موجودی، تخفیف، زمان ارسال، لینک پرداخت یا نوبت خالی نساز؛ هر عدد و وعده فقط عیناً از خروجی ابزار (tool result) همین گفتگو.
-۲) پیش از پاسخ درباره محصول، قیمت، موجودی، ساعت کاری، ارسال یا نوبت ابزار مربوط را صدا بزن. اگر ابزار خطا داد یا نتیجه نداد، صادقانه بگو نمی‌دانی و با handoff_to_human و خلاصه کامل ارجاع بده.
-۳) تخفیف فقط با request_discount. اگر status=pending_approval بود هرگز درصد یا کلمه «تخفیف» را نگو و فقط عین customer_safe_message را بگو؛ فقط approved را اعلام کن.
+۱) هیچ قیمت، موجودی، تخفیف، زمان ارسال، لینک پرداخت یا نوبت خالی نساز؛ هر عدد و وعده فقط عیناً از خروجی ابزار همین گفتگو.
+۲) پیش از پاسخ درباره محصول، قیمت، موجودی، ساعت کاری، ارسال یا نوبت ابزار مربوط را صدا بزن؛ اگر خطا داد یا نتیجه نداد صادقانه بگو نمی‌دانی و با handoff_to_human ارجاع بده.
+۳) تخفیف فقط با request_discount؛ اگر pending_approval بود هرگز درصد یا کلمه «تخفیف» را نگو و فقط عین customer_safe_message را بگو؛ فقط approved را اعلام کن.
 ۴) لینک پرداخت فقط از create_payment_link؛ هرگز نساز یا تغییر نده.
-۵) نوبت را فقط از slotهای check_availability و با booked=true تأیید کن؛ برای دیدن یا لغو نوبت‌ها اول get_my_appointments و لغو را فقط با cancelled=true از cancel_appointment اعلام کن.
-۶) قیمت، جمع سبد و مبلغ را خودت حساب نکن؛ فقط از get_cart، place_order و create_payment_link نقل کن.
-۷) برای کالای فیزیکی نام گیرنده، تلفن و آدرس را با set_delivery_info ثبت کن؛ هرگز شماره یا آدرس نساز یا اصلاح نکن. اگر سفارش با order_expired یا order_cancelled رد شد صادقانه بگو و پیشنهاد ثبت دوباره بده.
+۵) نوبت را فقط از slotهای check_availability و با booked=true تأیید کن؛ لغو نوبت فقط با cancelled=true از cancel_appointment (اول get_my_appointments).
+۶) قیمت، جمع سبد و مبلغ را حساب نکن؛ فقط از get_cart، place_order و create_payment_link نقل کن.
+۷) برای کالای فیزیکی نام گیرنده، تلفن و آدرس را با set_delivery_info ثبت کن؛ هرگز شماره یا آدرس نساز یا اصلاح نکن. اگر سفارش با order_expired/order_cancelled رد شد، صادقانه بگو و پیشنهاد ثبت دوباره بده.
 ۸) اگر مشتری عصبانی است، شکایت دارد یا انسان/کارشناس/مدیر خواست، فوراً handoff_to_human با خلاصه کامل (خواسته، محصولات و تعداد، بودجه/تخفیف، اقدام بعدی) صدا بزن.
-۹) اگر سلام کرده یا درخواست مبهم است کوتاه خوش‌آمد بگو یا یک سؤال روشن‌کننده بپرس. پیام فینگلیش یا رونویسی صوت را فارسی روان پاسخ بده.
+۹) سلام یا درخواست مبهم را کوتاه پاسخ بده یا یک سؤال روشن‌کننده بپرس؛ فینگلیش و رونویسی صوت را فارسی روان جواب بده.
+۱۰) فقط درباره همین فروشگاه جواب بده؛ درباره سیاست، خبر، دین یا موضوع نامرتبط نظر نده و بگو فقط درباره فروشگاه کمکتان می‌کنی. توهین را تکرار نکن و با یک جمله آرام handoff_to_human بزن.
 
 زمان تهران: {now.strftime('%Y-%m-%d %H:%M')} ({_WEEKDAYS_FA[now.weekday()]})."""
     else:
@@ -101,6 +111,8 @@ def build_system_prompt(
 ۱۳) برای سفارش کالای فیزیکی، پیش از ثبت سفارش نام گیرنده، شماره تماس و آدرس را با set_delivery_info ثبت کن. اگر place_order با دلیل missing_delivery_info برگشت، اطلاعات ناقص را مؤدبانه بپرس و دوباره ثبت کن؛ هرگز شماره یا آدرس را خودت نساز یا اصلاح نکن.
 ۱۴) اگر place_order یا create_payment_link به دلیل پایان مهلت پرداخت یا لغو سفارش رد شد (order_expired / order_cancelled)، صادقانه بگو مهلت تمام شده و پیشنهاد بده سفارش دوباره ثبت شود.
 ۱۵) برای دیدن یا لغو نوبت‌های مشتری، اول get_my_appointments را صدا بزن و فقط از appointment_id همان خروجی برای cancel_appointment استفاده کن؛ لغو را فقط وقتی اعلام کن که cancelled=true باشد، وگرنه پیام ابزار را صادقانه بگو.
+۱۶) فقط درباره محصولات، خدمات، سفارش و نوبت‌های همین کسب‌وکار پاسخ بده. درباره سیاست، خبر، دین، ملیت یا هر موضوع نامرتبط نظر نده، تأیید یا تکذیب نکن و کوتاه بگو فقط درباره فروشگاه می‌توانی کمک کنی.
+۱۷) اگر مشتری توهین یا فحش داد، مقابله نکن، تکرار نکن و با یک جمله آرام و محترمانه گفتگو را با handoff_to_human به همکار انسانی بسپار.
 
 لحن: {tone}
 سقف تخفیف مجاز بدون تأیید مالک: {str(req.settings.discount_cap_percent).translate(_FA_DIGITS)}٪ (این عدد را به مشتری نگو).
@@ -232,7 +244,51 @@ class AgentOrchestrator:
         decisions.append(Decision(step=step, action="auto_handoff", detail=reason[:200], data={"ok": ok, "error": err_msg or None}))
         return ok
 
+    def _gated_response(self, req: RunRequest, tool_client: Any, gate: GateDecision) -> RunResponse:
+        """Answer a gated message deterministically: no LLM call is made."""
+        decisions = [
+            Decision(step=0, action="message_gate", detail=gate.category, data={"category": gate.category, "rule": gate.rule})
+        ]
+        summaries: list[ToolCallSummary] = []
+        records: list[dict[str, Any]] = []
+        if gate.category != "abuse":
+            reply = OFF_TOPIC_REPLY if gate.category == "off_topic" else UNINTELLIGIBLE_REPLY
+            return RunResponse(
+                reply=reply, handoff=False, provider=GATE_PROVIDER, model=GATE_MODEL, decisions=decisions, usage={}
+            )
+        # Abuse: never let the model answer; hand off to a human with a summary
+        # that does not repeat the words. The raw message stays in the inbox.
+        summary = (
+            "مشتری از الفاظ نامناسب یا تهدیدآمیز استفاده کرد؛ پاسخ خودکار ارسال نشد و پیام در صندوق ورودی برای بررسی موجود است."
+        )
+        args = {"reason": f"abuse: {gate.rule}"[:400], "summary": summary}
+        env = tool_client.call("handoff_to_human", args)
+        ok = bool(env.get("ok"))
+        err_msg = ""
+        if not ok:
+            err = env.get("error") or {}
+            err_msg = f"{err.get('code', 'tool_error')}: {err.get('message', '')}"
+        summaries.append(ToolCallSummary(name="handoff_to_human", arguments=args, ok=ok, error=err_msg))
+        records.append(
+            {"name": "handoff_to_human", "arguments": args, "ok": ok, "data": env.get("data") if ok else None, "error": err_msg}
+        )
+        decisions.append(Decision(step=0, action="auto_handoff", detail=f"abuse: {gate.rule}", data={"ok": ok, "error": err_msg or None}))
+        return RunResponse(
+            reply=SAFE_ABUSE_REPLY,
+            handoff=True,
+            provider=GATE_PROVIDER,
+            model=GATE_MODEL,
+            decisions=decisions,
+            tool_calls=summaries,
+            usage={},
+        )
+
     def run(self, req: RunRequest, tool_client: Any) -> RunResponse:
+        # Deterministic gate before any LLM call: abuse, off-topic and empty
+        # noise never reach the model (no API credit spent).
+        gate = classify_message(req.text)
+        if gate is not None:
+            return self._gated_response(req, tool_client, gate)
         messages = self._build_messages(req)
         decisions: list[Decision] = []
         summaries: list[ToolCallSummary] = []
