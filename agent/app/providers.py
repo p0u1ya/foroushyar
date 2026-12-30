@@ -39,11 +39,27 @@ class LLMProvider(Protocol):
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> LLMResponse: ...
 
 
+def _wire_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Copy messages into the strict OpenAI Chat Completions wire format.
+
+    Internal tool-result messages carry the tool name (the deterministic mock
+    policy reads it), but the schema only defines role/content/tool_call_id for
+    role="tool"; strict OpenAI-compatible servers (e.g. vLLM deployments)
+    reject the extra "name" field with HTTP 400.
+    """
+    wire: list[dict[str, Any]] = []
+    for m in messages:
+        if m.get("role") == "tool" and "name" in m:
+            wire.append({k: v for k, v in m.items() if k != "name"})
+        else:
+            wire.append(m)
+    return wire
+
+
 class OpenAICompatibleProvider:
     """Works with OpenAI, OpenRouter, Aval AI, Ollama's OpenAI endpoint, etc."""
 
     name = "openai"
-
     def __init__(self, settings: Settings, http_client: httpx.Client | None = None) -> None:
         self.settings = settings
         self.model = settings.llm_model
@@ -62,7 +78,7 @@ class OpenAICompatibleProvider:
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> LLMResponse:
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": messages,
+            "messages": _wire_messages(messages),
             "temperature": self.settings.llm_temperature,
         }
         # The repair turn sends no tools at all; omitting the key keeps the
@@ -78,7 +94,8 @@ class OpenAICompatibleProvider:
         except httpx.TimeoutException as exc:
             raise ProviderError("llm request timed out") from exc
         except httpx.HTTPError as exc:
-            raise ProviderError(f"llm transport error: {exc.__class__.__name__}") from exc
+            detail = str(exc)[:200]
+            raise ProviderError(f"llm transport error: {exc.__class__.__name__}: {detail}" if detail else f"llm transport error: {exc.__class__.__name__}") from exc
         if resp.status_code >= 400:
             raise ProviderError(f"llm returned HTTP {resp.status_code}: {resp.text[:300]}")
         try:
