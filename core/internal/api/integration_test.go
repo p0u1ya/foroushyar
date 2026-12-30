@@ -1280,10 +1280,12 @@ func TestIntegrationAppointmentsAndNotifications(t *testing.T) {
 	if err := e.pool.QueryRow(ctx, `SELECT contact_id FROM conversations WHERE id=$1`, convID).Scan(&contactID); err != nil {
 		t.Fatalf("read contact id: %v", err)
 	}
+	// Two days ago: always before the fixed noon clock used by the reminder sweeps.
 	pastID := uuid.NewString()
+	pastStart := nowT.Add(-48 * time.Hour)
 	if _, err := e.pool.Exec(ctx, `
 		INSERT INTO appointments(id,business_id,conversation_id,contact_id,service_id,starts_at,ends_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7)`, pastID, a.businessID, convID, contactID, serviceID, nowT.Add(-2*time.Hour), nowT.Add(-1*time.Hour)); err != nil {
+		VALUES($1,$2,$3,$4,$5,$6,$7)`, pastID, a.businessID, convID, contactID, serviceID, pastStart, pastStart.Add(time.Hour)); err != nil {
 		t.Fatalf("insert past appointment: %v", err)
 	}
 	pastTok := e.toolToken(a, convID, e.newRun(a, convID))
