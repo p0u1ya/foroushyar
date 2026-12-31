@@ -95,6 +95,18 @@ func TestRunResponseFixtureMatchesContract(t *testing.T) {
 	if resp.ToolCalls[1].OK || resp.ToolCalls[1].Error == "" {
 		t.Fatalf("failed tool call must carry ok=false and an error: %+v", resp.ToolCalls[1])
 	}
+	if len(resp.Events) != 4 {
+		t.Fatalf("unexpected events: %+v", resp.Events)
+	}
+	if resp.Events[0].Type != "decision" || resp.Events[0].Step != 1 || resp.Events[0].At == nil {
+		t.Fatalf("unexpected first event: %+v", resp.Events[0])
+	}
+	if resp.Events[1].Type != "tool_call" || resp.Events[1].ToolName != "search_catalog" {
+		t.Fatalf("unexpected tool_call event: %+v", resp.Events[1])
+	}
+	if got := resp.Events[1].Payload["duration_ms"]; got != float64(12) {
+		t.Fatalf("unexpected duration_ms payload: %#v", got)
+	}
 	if resp.Usage["prompt_tokens"] != 120 || resp.Usage["completion_tokens"] != 45 {
 		t.Fatalf("unexpected usage: %+v", resp.Usage)
 	}

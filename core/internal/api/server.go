@@ -201,6 +201,7 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/discounts/request", s.toolRequestDiscount)
 		r.Post("/delivery-info", s.toolSetDeliveryInfo)
 		r.Post("/handoff", s.toolHandoff)
+		r.Post("/run-events", s.toolRunEvents)
 	})
 
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
@@ -312,7 +313,7 @@ func (s *Server) middlewareCORS(next http.Handler) http.Handler {
 					w.Header().Set("Access-Control-Allow-Origin", origin)
 					w.Header().Set("Vary", "Origin")
 				}
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID, X-Chat-Session")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 				w.Header().Set("Access-Control-Max-Age", "600")
 			}

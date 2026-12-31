@@ -28,6 +28,7 @@ class ToolClient:
     ) -> None:
         self.base_url = base_url.rstrip("/") + "/internal/tools"
         self.token = token
+        self.timeout = timeout
         self._owns_client = http_client is None
         self._client = http_client or httpx.Client(timeout=timeout)
 
@@ -94,11 +95,54 @@ class ToolClient:
             return {"ok": False, "error": {"code": "tool_unavailable", "message": "پاسخ نامعتبر از سرویس ابزار"}}
         if not isinstance(body, dict):
             return {"ok": False, "error": {"code": "tool_unavailable", "message": "پاسخ نامعتبر از سرویس ابزار"}}
+        events = body.get("events")
         if resp.status_code >= 400 or not body.get("ok"):
             err_obj = body.get("error")
             if not isinstance(err_obj, dict):
                 err_obj = {"code": "tool_error", "message": "خطای ابزار"}
             err_obj.setdefault("code", "tool_error")
             err_obj.setdefault("message", "خطای ابزار")
-            return {"ok": False, "error": err_obj}
-        return {"ok": True, "data": body.get("data", {})}
+            out: dict[str, Any] = {"ok": False, "error": err_obj}
+        else:
+            out = {"ok": True, "data": body.get("data", {})}
+        # Core-side run events (domain events, tool_call, handoff) are buffered
+        # by the core and returned with the tool response for the orchestrator
+        # to place into the ordered run trace. They are stripped before the
+        # envelope is shown to the LLM.
+        if isinstance(events, list) and events:
+            out["events"] = events
+        return out
+
+    def stream_events(self, events: list[dict[str, Any]]) -> int:
+        """Stream incremental ordered run trace events to the core for live logs.
+
+        Best effort: transport/API errors never fail the run because the worker
+        persists the full ordered trace at finalize (idempotent by run seq).
+        Returns the number of events stored (0 on failure).
+        """
+        if not events:
+            return 0
+        url = self.base_url + "/run-events"
+        headers = {"Authorization": f"Bearer {self.token}"}
+        try:
+            resp = self._client.post(
+                url, headers=headers, json={"events": events}, timeout=min(self.timeout, 5.0)
+            )
+        except httpx.TimeoutException:
+            log.warning("run event stream timeout")
+            return 0
+        except httpx.HTTPError as exc:
+            log.warning("run event stream transport error: %s", exc.__class__.__name__)
+            return 0
+        if resp.status_code >= 400:
+            return 0
+        try:
+            body = resp.json()
+        except ValueError:
+            return 0
+        if not isinstance(body, dict) or not body.get("ok"):
+            return 0
+        data = body.get("data")
+        if isinstance(data, dict) and isinstance(data.get("stored"), int):
+            return int(data["stored"])
+        return len(events)

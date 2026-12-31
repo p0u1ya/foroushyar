@@ -656,7 +656,7 @@ func (s *Server) handleListAgentLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	args = append(args, limit)
 	rows, err := s.pool.Query(r.Context(), fmt.Sprintf(`
-		SELECT e.id, e.conversation_id, COALESCE(ct.name,''), e.run_id, e.type, e.tool_name, e.payload, e.created_at
+		SELECT e.id, COALESCE(e.conversation_id::text,''), COALESCE(ct.name,''), COALESCE(e.run_id::text,''), e.type, e.tool_name, e.payload, e.created_at
 		FROM agent_events e
 		LEFT JOIN conversations c ON c.id=e.conversation_id AND c.business_id=e.business_id
 		LEFT JOIN contacts ct ON ct.id=c.contact_id AND ct.business_id=c.business_id

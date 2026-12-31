@@ -167,7 +167,12 @@ func (s *Server) handleWebChatPoll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "چت وب یافت نشد")
 		return
 	}
-	session := r.URL.Query().Get("session_id")
+	// Prefer the header so the session id (a bearer secret for the chat) does
+	// not end up in proxy access logs; query fallback keeps older clients working.
+	session := strings.TrimSpace(r.Header.Get("X-Chat-Session"))
+	if session == "" {
+		session = r.URL.Query().Get("session_id")
+	}
 	if !sessionIDRe.MatchString(session) {
 		writeErr(w, http.StatusBadRequest, "invalid_session", "شناسه نشست نامعتبر است")
 		return

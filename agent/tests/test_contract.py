@@ -52,6 +52,10 @@ def test_run_response_fixture_validates_against_agent_schema() -> None:
     assert [t.name for t in resp.tool_calls] == ["search_catalog", "handoff_to_human"]
     assert resp.tool_calls[0].ok is True
     assert resp.tool_calls[1].ok is False and "tool_unavailable" in resp.tool_calls[1].error
+    assert [e.type for e in resp.events] == ["decision", "tool_call", "decision", "guard_violation"]
+    assert [e.step for e in resp.events] == [1, 1, 2, 2]
+    assert resp.events[1].tool_name == "search_catalog"
+    assert resp.events[1].payload["duration_ms"] == 12
     assert resp.usage["prompt_tokens"] == 120
     assert resp.usage["completion_tokens"] == 45
 
@@ -59,3 +63,4 @@ def test_run_response_fixture_validates_against_agent_schema() -> None:
     assert set(data["decisions"][0]) <= set(type(resp.decisions[0]).model_fields)
     assert set(data["guard_violations"][0]) <= set(type(resp.guard_violations[0]).model_fields)
     assert set(data["tool_calls"][0]) <= set(type(resp.tool_calls[0]).model_fields)
+    assert set(data["events"][0]) <= set(type(resp.events[0]).model_fields)

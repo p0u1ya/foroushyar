@@ -31,5 +31,43 @@
       "error": "tool_unavailable: سرویس ابزار در دسترس نیست"
     }
   ],
+  "events": [
+    {
+      "step": 1,
+      "type": "decision",
+      "payload": {
+        "step": 1,
+        "action": "tool_call",
+        "detail": "search_catalog",
+        "data": {"arguments": {"query": "کرم آبرسان صورت", "kind": "", "limit": 3}, "ok": true, "error": null}
+      },
+      "at": "2026-01-01T10:00:01Z"
+    },
+    {
+      "step": 1,
+      "type": "tool_call",
+      "tool_name": "search_catalog",
+      "payload": {
+        "arguments": {"query": "کرم آبرسان صورت", "kind": "", "limit": 3},
+        "cached": false,
+        "duration_ms": 12,
+        "ok": true,
+        "result": {"items": []}
+      },
+      "at": "2026-01-01T10:00:02Z"
+    },
+    {
+      "step": 2,
+      "type": "decision",
+      "payload": {"step": 2, "action": "agent_reply", "detail": "", "data": null},
+      "at": "2026-01-01T10:00:03Z"
+    },
+    {
+      "step": 2,
+      "type": "guard_violation",
+      "payload": {"rule": "unverified_price", "detail": "مبلغ «۹۹۹٬۰۰۰ تومان» (999000 تومان) در خروجی ابزارها وجود ندارد"},
+      "at": "2026-01-01T10:00:04Z"
+    }
+  ],
   "usage": {"prompt_tokens": 120, "completion_tokens": 45}
 }

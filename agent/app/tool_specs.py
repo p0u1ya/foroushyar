@@ -265,7 +265,7 @@ ALLOWED_ARGS: dict[str, set[str]] = {
 }
 
 REQUIRED_ARGS: dict[str, set[str]] = {
-    "search_catalog": {"query"},
+    # search_catalog accepts an empty/omitted query: it lists available items.
     "get_catalog_item": {"item_id"},
     "add_to_cart": {"item_id", "quantity"},
     "remove_from_cart": {"item_id"},

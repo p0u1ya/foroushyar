@@ -15,14 +15,14 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 from .config import Settings
 from .guard import TEHRAN, check_reply
 from .message_gate import GateDecision, classify_message
 from .providers import LLMProvider, ProviderError
-from .schemas import Decision, GuardViolation, HistoryMessage, RunRequest, RunResponse, ToolCallSummary
+from .schemas import Decision, GuardViolation, HistoryMessage, RunEvent, RunRequest, RunResponse, ToolCallSummary
 from .tool_router import select_tools
 from .tool_specs import TOOL_SPECS
 
@@ -186,6 +186,49 @@ def fit_tools(
     return trimmed
 
 
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class _TraceStreamer:
+    """Streams newly appended ordered trace events to the core as they happen.
+
+    ``seq`` is the event's index in the run's final ordered trace, so the core
+    can persist live events idempotently and finalize only fills missing ones.
+    """
+
+    def __init__(self, tool_client: Any, events: list[RunEvent]) -> None:
+        self._tool_client = tool_client
+        self._events = events
+        self._sent = 0
+
+    def flush(self) -> None:
+        if self._sent >= len(self._events):
+            return
+        start = self._sent
+        self._sent = len(self._events)
+        stream = getattr(self._tool_client, "stream_events", None)
+        if not callable(stream):
+            return
+        batch = []
+        for seq in range(start, len(self._events)):
+            ev = self._events[seq]
+            batch.append(
+                {
+                    "seq": seq,
+                    "step": ev.step,
+                    "type": ev.type,
+                    "tool_name": ev.tool_name,
+                    "payload": ev.payload,
+                    "at": ev.at.isoformat(),
+                }
+            )
+        try:
+            stream(batch)
+        except Exception:  # pragma: no cover - best effort; finalize persists all
+            log.warning("failed to stream run events", exc_info=True)
+
+
 class AgentOrchestrator:
     def __init__(
         self,
@@ -196,6 +239,90 @@ class AgentOrchestrator:
         self.settings = settings
         self.provider = provider
         self.guard_fn = guard_fn
+
+    @staticmethod
+    def _add_decision(
+        decisions: list[Decision],
+        events: list[RunEvent],
+        step: int,
+        action: str,
+        detail: str = "",
+        data: dict[str, Any] | None = None,
+        at: datetime | None = None,
+    ) -> Decision:
+        """Append a Decision and its matching ordered trace event together."""
+        decision = Decision(step=step, action=action, detail=detail, data=data)
+        decisions.append(decision)
+        events.append(
+            RunEvent(
+                step=step,
+                type="decision",
+                at=at or _utcnow(),
+                payload={"step": decision.step, "action": decision.action, "detail": decision.detail, "data": decision.data},
+            )
+        )
+        return decision
+
+    @staticmethod
+    def _pop_tool_events(env: Any) -> list[Any]:
+        if not isinstance(env, dict):
+            return []
+        raw = env.pop("events", None)
+        return raw if isinstance(raw, list) else []
+
+    @staticmethod
+    def _wrap_core_events(raw_events: list[Any], step: int) -> list[RunEvent]:
+        wrapped: list[RunEvent] = []
+        for item in raw_events:
+            if not isinstance(item, dict):
+                continue
+            typ = str(item.get("type") or "").strip()
+            if not typ:
+                continue
+            payload = item.get("payload")
+            if not isinstance(payload, dict):
+                payload = {}
+            try:
+                wrapped.append(
+                    RunEvent(
+                        step=step,
+                        type=typ,
+                        tool_name=str(item.get("tool_name") or ""),
+                        payload=payload,
+                        at=item.get("at") or _utcnow(),
+                    )
+                )
+            except Exception:  # pragma: no cover - defensive against malformed core data
+                continue
+        return wrapped
+
+    @staticmethod
+    def _tool_call_event(
+        step: int,
+        name: str,
+        arguments: dict[str, Any],
+        ok: bool,
+        error: str,
+        data: Any,
+        at: datetime | None = None,
+    ) -> RunEvent:
+        payload: dict[str, Any] = {"arguments": arguments, "ok": ok}
+        if ok:
+            payload["result"] = data
+        else:
+            payload["error"] = error
+        return RunEvent(step=step, type="tool_call", tool_name=name, payload=payload, at=at or _utcnow())
+
+    @staticmethod
+    def _guard_violation_events(events: list[RunEvent], step: int, violations: list[GuardViolation]) -> None:
+        for violation in violations:
+            events.append(
+                RunEvent(
+                    step=step,
+                    type="guard_violation",
+                    payload={"rule": violation.rule, "detail": violation.detail},
+                )
+            )
 
     def _handoff_summary(self, req: RunRequest) -> str:
         parts = [f"پیام فعلی مشتری: «{req.text.strip()[:300]}»"]
@@ -246,32 +373,53 @@ class AgentOrchestrator:
         reason: str,
         step: int,
         decisions: list[Decision],
+        events: list[RunEvent],
         summaries: list[ToolCallSummary],
         tool_records: list[dict[str, Any]],
     ) -> bool:
         args = {"reason": reason[:400], "summary": self._handoff_summary(req)}
+        started = _utcnow()
         env = tool_client.call("handoff_to_human", args)
+        raw_events = self._pop_tool_events(env)
         ok = bool(env.get("ok"))
+        data = env.get("data") if ok else None
         err_msg = ""
         if not ok:
             err = env.get("error") or {}
             err_msg = f"{err.get('code', 'tool_error')}: {err.get('message', '')}"
         summaries.append(ToolCallSummary(name="handoff_to_human", arguments=args, ok=ok, error=err_msg))
-        tool_records.append({"name": "handoff_to_human", "arguments": args, "ok": ok, "data": env.get("data") if ok else None, "error": err_msg})
-        decisions.append(Decision(step=step, action="auto_handoff", detail=reason[:200], data={"ok": ok, "error": err_msg or None}))
+        tool_records.append({"name": "handoff_to_human", "arguments": args, "ok": ok, "data": data, "error": err_msg})
+        self._add_decision(
+            decisions, events, step, "auto_handoff", reason[:200], {"ok": ok, "error": err_msg or None}, at=started
+        )
+        core_events = self._wrap_core_events(raw_events, step)
+        events.extend(core_events)
+        if not any(ev.type == "tool_call" for ev in core_events):
+            events.append(self._tool_call_event(step, "handoff_to_human", args, ok, err_msg, data))
         return ok
 
     def _gated_response(self, req: RunRequest, tool_client: Any, gate: GateDecision) -> RunResponse:
         """Answer a gated message deterministically: no LLM call is made."""
-        decisions = [
-            Decision(step=0, action="message_gate", detail=gate.category, data={"category": gate.category, "rule": gate.rule})
-        ]
+        started = _utcnow()
+        decisions: list[Decision] = []
+        events: list[RunEvent] = []
+        trace = _TraceStreamer(tool_client, events)
+        self._add_decision(
+            decisions, events, 0, "message_gate", gate.category, {"category": gate.category, "rule": gate.rule}, at=started
+        )
         summaries: list[ToolCallSummary] = []
         records: list[dict[str, Any]] = []
         if gate.category != "abuse":
             reply = OFF_TOPIC_REPLY if gate.category == "off_topic" else UNINTELLIGIBLE_REPLY
+            trace.flush()
             return RunResponse(
-                reply=reply, handoff=False, provider=GATE_PROVIDER, model=GATE_MODEL, decisions=decisions, usage={}
+                reply=reply,
+                handoff=False,
+                provider=GATE_PROVIDER,
+                model=GATE_MODEL,
+                decisions=decisions,
+                events=events,
+                usage={},
             )
         # Abuse: never let the model answer; hand off to a human with a summary
         # that does not repeat the words. The raw message stays in the inbox.
@@ -279,17 +427,27 @@ class AgentOrchestrator:
             "مشتری از الفاظ نامناسب یا تهدیدآمیز استفاده کرد؛ پاسخ خودکار ارسال نشد و پیام در صندوق ورودی برای بررسی موجود است."
         )
         args = {"reason": f"abuse: {gate.rule}"[:400], "summary": summary}
+        handoff_started = _utcnow()
         env = tool_client.call("handoff_to_human", args)
+        raw_events = self._pop_tool_events(env)
         ok = bool(env.get("ok"))
+        data = env.get("data") if ok else None
         err_msg = ""
         if not ok:
             err = env.get("error") or {}
             err_msg = f"{err.get('code', 'tool_error')}: {err.get('message', '')}"
         summaries.append(ToolCallSummary(name="handoff_to_human", arguments=args, ok=ok, error=err_msg))
         records.append(
-            {"name": "handoff_to_human", "arguments": args, "ok": ok, "data": env.get("data") if ok else None, "error": err_msg}
+            {"name": "handoff_to_human", "arguments": args, "ok": ok, "data": data, "error": err_msg}
         )
-        decisions.append(Decision(step=0, action="auto_handoff", detail=f"abuse: {gate.rule}", data={"ok": ok, "error": err_msg or None}))
+        self._add_decision(
+            decisions, events, 0, "auto_handoff", f"abuse: {gate.rule}", {"ok": ok, "error": err_msg or None}, at=handoff_started
+        )
+        core_events = self._wrap_core_events(raw_events, 0)
+        events.extend(core_events)
+        if not any(ev.type == "tool_call" for ev in core_events):
+            events.append(self._tool_call_event(0, "handoff_to_human", args, ok, err_msg, data))
+        trace.flush()
         return RunResponse(
             reply=SAFE_ABUSE_REPLY,
             handoff=True,
@@ -297,6 +455,7 @@ class AgentOrchestrator:
             model=GATE_MODEL,
             decisions=decisions,
             tool_calls=summaries,
+            events=events,
             usage={},
         )
 
@@ -308,6 +467,8 @@ class AgentOrchestrator:
             return self._gated_response(req, tool_client, gate)
         messages = self._build_messages(req)
         decisions: list[Decision] = []
+        events: list[RunEvent] = []
+        trace = _TraceStreamer(tool_client, events)
         summaries: list[ToolCallSummary] = []
         violations: list[GuardViolation] = []
         tool_records: list[dict[str, Any]] = []
@@ -347,10 +508,10 @@ class AgentOrchestrator:
                 # so the customer is never left waiting and the proxy is not
                 # hit again for the same message.
                 log.warning("llm provider failed at step %d: %s", step, exc)
-                decisions.append(Decision(step=step, action="llm_error", detail=str(exc)[:300]))
+                self._add_decision(decisions, events, step, "llm_error", str(exc)[:300])
                 if not handoff_executed:
                     handoff_executed = self._auto_handoff(
-                        tool_client, req, f"llm_error: {exc}"[:400], step, decisions, summaries, tool_records
+                        tool_client, req, f"llm_error: {exc}"[:400], step, decisions, events, summaries, tool_records
                     )
                 final_text = SAFE_LLM_FAILURE_REPLY
                 llm_failed = True
@@ -362,7 +523,7 @@ class AgentOrchestrator:
                 if step >= max_steps:
                     loop_exhausted = True
                     had_tool_failure = True
-                    decisions.append(Decision(step=step, action="loop_exhausted", detail="سقف دورهای ابزار پر شد"))
+                    self._add_decision(decisions, events, step, "loop_exhausted", "سقف دورهای ابزار پر شد")
                     break
                 assistant_msg = {
                     "role": "assistant",
@@ -383,6 +544,7 @@ class AgentOrchestrator:
                 }
                 messages.append(assistant_msg)
                 for tc in resp.tool_calls:
+                    call_started = _utcnow()
                     if total_calls >= self.settings.max_tool_calls:
                         env: dict[str, Any] = {
                             "ok": False,
@@ -391,7 +553,11 @@ class AgentOrchestrator:
                     else:
                         env = tool_client.call(tc.name, tc.arguments)
                         total_calls += 1
+                    # Core-side events (domain events, tool_call, handoff) travel
+                    # with the tool envelope; keep them out of the LLM history.
+                    raw_events = self._pop_tool_events(env)
                     ok = bool(env.get("ok"))
+                    data = env.get("data") if ok else None
                     err_msg = ""
                     if not ok:
                         err = env.get("error") or {}
@@ -401,17 +567,25 @@ class AgentOrchestrator:
                     if tc.name == "handoff_to_human" and ok:
                         handoff_executed = True
                     tool_records.append(
-                        {"name": tc.name, "arguments": tc.arguments, "ok": ok, "data": env.get("data") if ok else None, "error": err_msg}
+                        {"name": tc.name, "arguments": tc.arguments, "ok": ok, "data": data, "error": err_msg}
                     )
                     summaries.append(ToolCallSummary(name=tc.name, arguments=tc.arguments, ok=ok, error=err_msg))
-                    decisions.append(
-                        Decision(
-                            step=step,
-                            action="tool_call",
-                            detail=tc.name,
-                            data={"arguments": tc.arguments, "ok": ok, "error": err_msg or None},
-                        )
+                    self._add_decision(
+                        decisions,
+                        events,
+                        step,
+                        "tool_call",
+                        tc.name,
+                        {"arguments": tc.arguments, "ok": ok, "error": err_msg or None},
+                        at=call_started,
                     )
+                    core_events = self._wrap_core_events(raw_events, step)
+                    events.extend(core_events)
+                    if not any(ev.type == "tool_call" for ev in core_events):
+                        # Client-side failures (bad_arguments, budget) never hit
+                        # the core, so record their tool_call event here.
+                        events.append(self._tool_call_event(step, tc.name, tc.arguments, ok, err_msg, data))
+                    trace.flush()
                     messages.append(
                         {
                             "role": "tool",
@@ -435,20 +609,26 @@ class AgentOrchestrator:
             # guessing and put a human in the loop.
             if not handoff_executed:
                 reason = "tool_failure: " + (", ".join(sorted(set(failed_tools))) if failed_tools else "step_budget")
-                handoff_executed = self._auto_handoff(tool_client, req, reason, max_steps, decisions, summaries, tool_records)
+                handoff_executed = self._auto_handoff(
+                    tool_client, req, reason, max_steps, decisions, events, summaries, tool_records
+                )
             final_text = SAFE_LOOP_REPLY if loop_exhausted and not failed_tools else SAFE_TOOL_FAILURE_REPLY
             handoff = True
             violations = []
         else:
             if not final_text:
                 if not handoff_executed:
-                    handoff_executed = self._auto_handoff(tool_client, req, "empty_model_reply", max_steps, decisions, summaries, tool_records)
+                    handoff_executed = self._auto_handoff(
+                        tool_client, req, "empty_model_reply", max_steps, decisions, events, summaries, tool_records
+                    )
                 final_text = SAFE_LOOP_REPLY
                 handoff = True
                 violations = []
             else:
                 violations = self.guard_fn(final_text, tool_records)
                 if violations:
+                    initial_violations = list(violations)
+                    self._guard_violation_events(events, max_steps, initial_violations)
                     repaired: str | None = None
                     if self.provider.name != "mock":
                         repair_messages = messages + [
@@ -470,16 +650,16 @@ class AgentOrchestrator:
                             repaired = None
                     if repaired is not None:
                         remaining = self.guard_fn(repaired, tool_records)
-                        decisions.append(
-                            Decision(
-                                step=max_steps,
-                                action="guard_repair",
-                                detail="بازنویسی پاسخ توسط مدل",
-                                data={
-                                    "before": [v.rule for v in violations],
-                                    "after": [v.rule for v in remaining],
-                                },
-                            )
+                        self._add_decision(
+                            decisions,
+                            events,
+                            max_steps,
+                            "guard_repair",
+                            "بازنویسی پاسخ توسط مدل",
+                            {
+                                "before": [v.rule for v in violations],
+                                "after": [v.rule for v in remaining],
+                            },
                         )
                         if not remaining:
                             final_text = repaired
@@ -487,22 +667,31 @@ class AgentOrchestrator:
                             guard_repaired = True
                         else:
                             violations = remaining
+                            if remaining != initial_violations:
+                                self._guard_violation_events(events, max_steps, remaining)
                     if violations:
                         if not handoff_executed:
                             rules = ",".join(sorted({v.rule for v in violations}))
                             handoff_executed = self._auto_handoff(
-                                tool_client, req, f"guard_violation: {rules}", max_steps, decisions, summaries, tool_records
+                                tool_client,
+                                req,
+                                f"guard_violation: {rules}",
+                                max_steps,
+                                decisions,
+                                events,
+                                summaries,
+                                tool_records,
                             )
                         final_text = SAFE_GUARD_REPLY
                         guard_fallback = True
                         handoff = True
-                        decisions.append(
-                            Decision(
-                                step=max_steps,
-                                action="guard_fallback",
-                                detail="پاسخ ناامن با پیام ارجاع جایگزین شد",
-                                data={"rules": sorted({v.rule for v in violations})},
-                            )
+                        self._add_decision(
+                            decisions,
+                            events,
+                            max_steps,
+                            "guard_fallback",
+                            "پاسخ ناامن با پیام ارجاع جایگزین شد",
+                            {"rules": sorted({v.rule for v in violations})},
                         )
                     else:
                         handoff = handoff_executed
@@ -513,6 +702,7 @@ class AgentOrchestrator:
             # Keep the guard outcome visible in decisions for logs.
             pass
         final_text = final_text[: self.settings.max_reply_chars]
+        trace.flush()
         return RunResponse(
             reply=final_text,
             handoff=handoff,
@@ -521,5 +711,6 @@ class AgentOrchestrator:
             decisions=decisions,
             guard_violations=violations,
             tool_calls=summaries,
+            events=events,
             usage=usage,
         )

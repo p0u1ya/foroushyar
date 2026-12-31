@@ -43,6 +43,8 @@ export default function Inbox() {
   const [sending, setSending] = useState(false);
   const [deciding, setDeciding] = useState("");
   const threadEnd = useRef<HTMLDivElement | null>(null);
+  const selectedRef = useRef<string | null>(selectedId);
+  selectedRef.current = selectedId;
 
   const loadList = useCallback(async () => {
     try {
@@ -57,18 +59,21 @@ export default function Inbox() {
   }, [q, statusFilter, stageFilter, t]);
 
   const loadDetail = useCallback(async () => {
-    if (!selectedId) {
+    const id = selectedId;
+    if (!id) {
       setDetail(null);
       return;
     }
     try {
-      const res = await api.getConversation(selectedId);
+      const res = await api.getConversation(id);
+      if (selectedRef.current !== id) return;
       setDetail(res);
       setDetailError("");
     } catch (err) {
+      if (selectedRef.current !== id) return;
       setDetailError(errorMessage(err, t("unknownError")));
     } finally {
-      setDetailLoading(false);
+      if (selectedRef.current === id) setDetailLoading(false);
     }
   }, [selectedId, t]);
 

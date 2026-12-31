@@ -58,6 +58,16 @@ type ToolCallSummary struct {
 	Error     string         `json:"error,omitempty"`
 }
 
+// RunEvent is one entry of the agent's ordered run trace. The worker persists
+// these in slice order so agent_events ids match logical execution order.
+type RunEvent struct {
+	Step     int            `json:"step"`
+	Type     string         `json:"type"`
+	ToolName string         `json:"tool_name,omitempty"`
+	Payload  map[string]any `json:"payload,omitempty"`
+	At       *time.Time     `json:"at,omitempty"`
+}
+
 type RunResponse struct {
 	Reply           string             `json:"reply"`
 	Handoff         bool               `json:"handoff"`
@@ -66,6 +76,7 @@ type RunResponse struct {
 	Decisions       []Decision         `json:"decisions"`
 	GuardViolations []GuardViolation   `json:"guard_violations"`
 	ToolCalls       []ToolCallSummary  `json:"tool_calls"`
+	Events          []RunEvent         `json:"events,omitempty"`
 	Usage           map[string]float64 `json:"usage,omitempty"`
 }
 

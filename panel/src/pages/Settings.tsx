@@ -101,7 +101,7 @@ export default function Settings() {
       setForm({ ...updated, working_hours: normalizeWorkingHours(updated.working_hours), canned_replies: updated.canned_replies ?? [] });
       toast.push(t("settings_saved"), "ok");
     } catch (err) {
-      toast.push(errorMessage(err, t("catalog_save_failed")), "error");
+      toast.push(errorMessage(err, t("settings_save_failed")), "error");
     } finally {
       setSaving(false);
     }
@@ -573,7 +573,10 @@ function NotificationsSection({ meta, isOwner, onChanged }: { meta: SettingsResp
   async function saveWebhook() {
     setBusy("webhook");
     try {
-      await api.updateSettings({ ...meta.settings, owner_webhook_url: webhook.trim() });
+      // Read the latest settings first: `meta.settings` can be stale after
+      // edits from another tab/operator, and PUT replaces the whole object.
+      const latest = await api.getSettings();
+      await api.updateSettings({ ...latest.settings, owner_webhook_url: webhook.trim() });
       toast.push(t("notif_webhook_saved"), "ok");
       await onChanged();
     } catch (err) {

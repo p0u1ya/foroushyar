@@ -65,6 +65,9 @@ class FakeCore:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         # Guard-shaped records of every tool envelope returned (for check_reply).
         self.history: list[dict[str, Any]] = []
+        # Ordered trace events streamed live via /internal/tools/run-events.
+        self.streamed_events: list[dict[str, Any]] = []
+        self.stream_batches: list[list[dict[str, Any]]] = []
         self.fail_tools: set[str] = set()
         self.discount_cap = discount_cap
         self.delivery_policy = delivery_policy
@@ -118,6 +121,12 @@ class FakeCore:
 
     def close(self) -> None:  # parity with ToolClient
         return None
+
+    def stream_events(self, events: list[dict[str, Any]]) -> int:
+        batch = [dict(ev) for ev in events]
+        self.stream_batches.append(batch)
+        self.streamed_events.extend(batch)
+        return len(batch)
 
     def called(self, name: str) -> list[dict[str, Any]]:
         return [args for n, args in self.calls if n == name]

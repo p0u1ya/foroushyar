@@ -185,7 +185,7 @@
   function poll() {
     if (!state.open || state.pollBusy) return;
     state.pollBusy = true;
-    fetch(apiBase + "/api/public/webchat/" + encodeURIComponent(key) + "/messages?session_id=" + encodeURIComponent(sessionId) + "&after=" + state.afterSeq, { cache: "no-store" })
+    fetch(apiBase + "/api/public/webchat/" + encodeURIComponent(key) + "/messages?after=" + state.afterSeq, { cache: "no-store", headers: { "X-Chat-Session": sessionId } })
       .then(function (r) { if (!r.ok) throw new Error("poll"); return r.json(); })
       .then(function (data) {
         state.pollBusy = false;

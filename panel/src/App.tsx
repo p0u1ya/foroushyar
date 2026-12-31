@@ -10,6 +10,7 @@ import Catalog from "./pages/Catalog";
 import Orders from "./pages/Orders";
 import Appointments from "./pages/Appointments";
 import AgentLogs from "./pages/AgentLogs";
+import LiveWorkflowPage from "./pages/LiveWorkflow";
 import Settings from "./pages/Settings";
 
 function Protected() {
@@ -40,6 +41,7 @@ export default function App() {
           <Route path="logs" element={<AgentLogs />} />
           <Route path="settings" element={<Settings />} />
         </Route>
+        <Route path="logs/live" element={<LiveWorkflowPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

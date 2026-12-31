@@ -191,11 +191,41 @@ func (s *Server) finalizeRun(ctx context.Context, runID, businessID, conversatio
 		return "", err
 	}
 	if resp != nil {
-		for _, d := range resp.Decisions {
-			s.logEvent(ctx, businessID, conversationID, runID, "decision", "", map[string]any{"step": d.Step, "action": d.Action, "detail": d.Detail, "data": d.Data})
-		}
-		for _, v := range resp.GuardViolations {
-			s.logEvent(ctx, businessID, conversationID, runID, "guard_violation", "", map[string]any{"rule": v.Rule, "detail": v.Detail})
+		if len(resp.Events) > 0 {
+			// Persist any ordered trace events the agent did not already stream
+			// live while the run was processing (e.g. the streaming call failed).
+			// run_seq makes this idempotent: already-visible events are skipped
+			// and the remaining tail is inserted in logical step order.
+			lastAt := time.Time{}
+			for i, ev := range resp.Events {
+				if strings.TrimSpace(ev.Type) == "" {
+					continue
+				}
+				at := s.now()
+				if ev.At != nil && !ev.At.IsZero() {
+					at = *ev.At
+				}
+				if !lastAt.IsZero() && at.Before(lastAt) {
+					at = lastAt
+				}
+				lastAt = at
+				payload := make(map[string]any, len(ev.Payload)+1)
+				for k, v := range ev.Payload {
+					payload[k] = v
+				}
+				if _, ok := payload["step"]; !ok {
+					payload["step"] = ev.Step
+				}
+				s.logRunEventAt(ctx, businessID, conversationID, runID, ev.Type, ev.ToolName, payload, at, i)
+			}
+		} else {
+			// Compatibility for an older agent response without an ordered trace.
+			for _, d := range resp.Decisions {
+				s.logEvent(ctx, businessID, conversationID, runID, "decision", "", map[string]any{"step": d.Step, "action": d.Action, "detail": d.Detail, "data": d.Data})
+			}
+			for _, v := range resp.GuardViolations {
+				s.logEvent(ctx, businessID, conversationID, runID, "guard_violation", "", map[string]any{"rule": v.Rule, "detail": v.Detail})
+			}
 		}
 	}
 	s.logEvent(ctx, businessID, conversationID, runID, "agent_reply", "", map[string]any{

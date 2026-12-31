@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -52,6 +53,21 @@ class ToolCallSummary(BaseModel):
     error: str = ""
 
 
+class RunEvent(BaseModel):
+    """One run-log event in logical execution order.
+
+    The core persists this ordered trace as ``agent_events`` when the run
+    completes, so event ids follow the agent's real step order instead of
+    insertion time. ``at`` is the wall-clock time the step happened.
+    """
+
+    step: int = 0
+    type: str
+    tool_name: str = ""
+    payload: dict[str, Any] = Field(default_factory=dict)
+    at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
 class RunResponse(BaseModel):
     reply: str
     handoff: bool = False
@@ -60,6 +76,7 @@ class RunResponse(BaseModel):
     decisions: list[Decision] = Field(default_factory=list)
     guard_violations: list[GuardViolation] = Field(default_factory=list)
     tool_calls: list[ToolCallSummary] = Field(default_factory=list)
+    events: list[RunEvent] = Field(default_factory=list)
     usage: dict[str, float] = Field(default_factory=dict)
 
 

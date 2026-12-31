@@ -467,6 +467,129 @@ def test_compact_mode_yes_after_order_offer_can_add_and_order(settings):
     assert "add_to_cart" in provider.tools_seen[1] and "place_order" in provider.tools_seen[1]
 
 
+def test_run_events_follow_logical_step_order(settings):
+    core = FakeCore()
+    provider = ScriptedProvider(
+        [
+            call("get_cart"),
+            call("search_catalog", query="کرم", limit=3),
+            final("ok"),
+        ]
+    )
+    resp = make_orch(settings, provider).run(make_req("قیمت کرم آبرسان صورت چنده؟"), core)
+    assert resp.handoff is False
+    assert [(e.type, e.tool_name) for e in resp.events] == [
+        ("decision", ""),
+        ("tool_call", "get_cart"),
+        ("decision", ""),
+        ("tool_call", "search_catalog"),
+    ]
+    assert [e.payload["action"] for e in resp.events if e.type == "decision"] == ["tool_call", "tool_call"]
+    assert [e.step for e in resp.events] == [1, 1, 2, 2]
+    assert resp.events[0].at <= resp.events[1].at <= resp.events[2].at <= resp.events[3].at
+
+
+def test_core_events_keep_their_order_and_never_reach_the_llm(settings):
+    class EventsCore(FakeCore):
+        def call(self, name, arguments=None):
+            env = super().call(name, arguments)
+            env["events"] = [
+                {"type": "order_placed", "payload": {"order_id": "o1"}, "at": "2026-01-01T10:00:00Z"},
+                {
+                    "type": "tool_call",
+                    "tool_name": name,
+                    "payload": {"arguments": arguments or {}, "ok": True},
+                    "at": "2026-01-01T10:00:01Z",
+                },
+            ]
+            return env
+
+    core = EventsCore()
+    provider = ScriptedProvider([call("get_cart"), final("ok")])
+    resp = make_orch(settings, provider).run(make_req("قیمت کرم آبرسان صورت چنده؟"), core)
+    assert [(e.type, e.tool_name) for e in resp.events] == [
+        ("decision", ""),
+        ("order_placed", ""),
+        ("tool_call", "get_cart"),
+    ]
+    # The tool message sent back to the model must not contain the core trace.
+    tool_message = provider.calls[1][-1]
+    assert tool_message["role"] == "tool"
+    assert "events" not in tool_message["content"]
+    assert "order_placed" not in tool_message["content"]
+
+
+def test_client_side_tool_failure_still_records_a_tool_call_event(settings):
+    class FailingCore(FakeCore):
+        def call(self, name, arguments=None):
+            self.calls.append((name, dict(arguments or {})))
+            return {"ok": False, "error": {"code": "bad_arguments", "message": "missing field"}}
+
+    core = FailingCore()
+    provider = ScriptedProvider([call("add_to_cart", item_id="p1"), final("ok")])
+    resp = make_orch(settings, provider).run(make_req("قیمت کرم آبرسان صورت چنده؟"), core)
+    assert resp.handoff is True
+    assert [(e.type, e.tool_name) for e in resp.events] == [
+        ("decision", ""),
+        ("tool_call", "add_to_cart"),
+        ("decision", ""),
+        ("tool_call", "handoff_to_human"),
+    ]
+    failed = resp.events[1]
+    assert failed.payload["ok"] is False and "bad_arguments" in failed.payload["error"]
+
+
+def test_auto_handoff_decision_precedes_the_handoff_tool_event(settings):
+    provider = ScriptedProvider([ProviderError("llm unavailable")])
+    resp = make_orch(settings, provider).run(make_req("قیمت کرم آبرسان صورت چنده؟"), FakeCore())
+    assert [(e.type, e.payload.get("action"), e.tool_name) for e in resp.events] == [
+        ("decision", "llm_error", ""),
+        ("decision", "auto_handoff", ""),
+        ("tool_call", None, "handoff_to_human"),
+    ]
+
+
+def test_ordered_trace_is_streamed_incrementally_with_stable_sequence(settings):
+    core = FakeCore()
+    provider = ScriptedProvider(
+        [
+            call("get_cart"),
+            call("search_catalog", query="تیشرت", limit=3),
+            final("ok"),
+        ]
+    )
+    resp = make_orch(settings, provider).run(make_req("سلام، سبد خرید من را نشان بده"), core)
+    assert [b["seq"] for b in core.streamed_events] == list(range(len(resp.events)))
+    assert [b["type"] for b in core.streamed_events] == [e.type for e in resp.events]
+    # Each non-empty tool round flushes its events before the next LLM call,
+    # so live logs show steps while the run is still processing.
+    assert len(core.stream_batches) >= 2
+    for batch in core.stream_batches:
+        seqs = [ev["seq"] for ev in batch]
+        assert seqs == list(range(seqs[0], seqs[0] + len(seqs)))
+    assert all("at" in ev and "step" in ev and "payload" in ev for ev in core.streamed_events)
+
+
+def test_streaming_failure_never_breaks_the_run(settings):
+    class StreamFailCore(FakeCore):
+        def stream_events(self, events):
+            raise RuntimeError("core unavailable")
+
+    provider = ScriptedProvider([call("get_cart"), final("ok")])
+    resp = make_orch(settings, provider).run(make_req("سلام، سبد خرید من را نشان بده"), StreamFailCore())
+    assert resp.handoff is False
+    assert [e.type for e in resp.events] == ["decision", "tool_call"]
+
+
+def test_gated_trace_is_streamed_with_zero_step(settings):
+    provider = ScriptedProvider([])
+    core = FakeCore()
+    resp = make_orch(settings, provider).run(make_req("???"), core)
+    assert [b["seq"] for b in core.streamed_events] == list(range(len(resp.events)))
+    assert core.streamed_events[0]["step"] == 0
+    assert [b["type"] for b in core.streamed_events] == [e.type for e in resp.events]
+
+
 def test_compact_mode_fit_tools_drops_optional_schemas_to_stay_under_budget():
     from app.orchestrator import fit_tools
     from app.tool_specs import TOOL_SPECS_COMPACT

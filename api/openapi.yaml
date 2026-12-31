@@ -1342,6 +1342,56 @@ paths:
                       handed_off: { type: boolean }
         "401": { $ref: "#/components/responses/ToolError" }
 
+  /internal/tools/run-events:
+    post:
+      tags: [tools]
+      summary: Stream ordered run trace events while the agent is still processing
+      description: |
+        The agent posts its ordered trace incrementally so the panel's live workflow
+        shows steps as they happen instead of waiting for run completion. Events are
+        stored under the signed tool token's tenant/conversation/run claims and keyed
+        by `seq` (the event's position in the run trace), so retries and the worker's
+        final flush are idempotent. This endpoint does not consume the per-run tool
+        call budget or the tenant rate limit.
+      security:
+        - toolBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [events]
+              properties:
+                events:
+                  type: array
+                  maxItems: 200
+                  items:
+                    type: object
+                    required: [seq, type]
+                    properties:
+                      seq: { type: integer, minimum: 0, description: Position in the run's ordered trace }
+                      step: { type: integer }
+                      type: { type: string, maxLength: 80 }
+                      tool_name: { type: string }
+                      payload: { type: object, additionalProperties: true }
+                      at: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Events stored (already-streamed seqs are skipped)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      stored: { type: integer }
+        "400": { $ref: "#/components/responses/ToolError" }
+        "401": { $ref: "#/components/responses/ToolError" }
+
   # ----------------------------------------------------- agent service (Python)
   /v1/agent/run:
     post:
@@ -2234,6 +2284,16 @@ components:
         arguments: { type: object, additionalProperties: true }
         ok: { type: boolean }
         error: { type: string }
+    RunEvent:
+      type: object
+      required: [step, type, at]
+      description: One run-log event in logical execution order; the agent streams these to the core while processing and the worker persists any missing tail at finalize (idempotent by run seq).
+      properties:
+        step: { type: integer }
+        type: { type: string, description: Event type such as decision, tool_call, handoff, guard_violation or domain events }
+        tool_name: { type: string }
+        payload: { type: object, additionalProperties: true }
+        at: { type: string, format: date-time, description: Wall-clock time the event happened }
     RunResponse:
       type: object
       required: [reply, handoff, provider, model]
@@ -2251,6 +2311,10 @@ components:
         tool_calls:
           type: array
           items: { $ref: "#/components/schemas/ToolCallSummary" }
+        events:
+          type: array
+          description: Ordered run trace (decisions, tool calls, domain events, guard violations) persisted by the core in this order.
+          items: { $ref: "#/components/schemas/RunEvent" }
         usage: { type: object, additionalProperties: { type: number } }
     STTResponse:
       type: object

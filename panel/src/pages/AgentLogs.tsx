@@ -1,7 +1,9 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, errorMessage } from "../api";
-import { formatDateTime, shortText, timeAgo } from "../format";
+import { EventFlowGraph, LiveEventWorkflow } from "../components/EventFlowGraph";
+import { countEventTypes, eventTone } from "../eventGraph";
+import { formatDateTime, formatNumber, shortText, timeAgo } from "../format";
 import { useDocumentTitle, usePolling } from "../hooks";
 import { useI18n } from "../I18nProvider";
 import type { AgentEvent, AgentRunDetail, RunSummary } from "../types";
@@ -23,6 +25,9 @@ const EVENT_TYPES = [
   "payment_link_created",
   "payment_paid",
   "appointment_booked",
+  "appointment_cancelled",
+  "appointment_reminder",
+  "order_expired",
   "discount_requested",
   "discount_auto_approved",
   "discount_approved",
@@ -30,20 +35,6 @@ const EVENT_TYPES = [
   "follow_up",
   "tool_rate_limited",
 ];
-
-const EVENT_TONE: Record<string, BadgeTone> = {
-  guard_violation: "red",
-  agent_error: "red",
-  stt_error: "red",
-  tool_rate_limited: "red",
-  auto_handoff: "amber",
-  handoff: "amber",
-  tool_call: "blue",
-  agent_reply: "green",
-  payment_paid: "green",
-  order_placed: "green",
-  appointment_booked: "green",
-};
 
 function pretty(payload: unknown): string {
   if (payload === null || payload === undefined || payload === "") return "";
@@ -68,7 +59,7 @@ export default function AgentLogs() {
   const [searchParams, setSearchParams] = useSearchParams();
   const conversationId = searchParams.get("conversation") ?? "";
 
-  const [tab, setTab] = useState<"runs" | "events">("runs");
+  const [tab, setTab] = useState<"runs" | "events">(searchParams.get("tab") === "events" ? "events" : "runs");
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [runsLoaded, setRunsLoaded] = useState(false);
   const [events, setEvents] = useState<AgentEvent[]>([]);
@@ -78,6 +69,8 @@ export default function AgentLogs() {
 
   const [runDetail, setRunDetail] = useState<AgentRunDetail | null>(null);
   const [runLoading, setRunLoading] = useState(false);
+  const eventCounts = useMemo(() => countEventTypes(events), [events]);
+  const maxEventCount = Math.max(1, ...eventCounts.map((row) => row.count));
 
   const loadRuns = useCallback(async () => {
     try {
@@ -103,8 +96,18 @@ export default function AgentLogs() {
     }
   }, [conversationId, typeFilter, t]);
 
-  usePolling(loadRuns, 10000, tab === "runs");
-  usePolling(loadEvents, 10000, tab === "events");
+  usePolling(loadRuns, tab === "runs" ? 10000 : 3000, true);
+  usePolling(loadEvents, 3000, tab === "events");
+
+  function selectTab(next: "runs" | "events") {
+    setTab(next);
+    const params = new URLSearchParams(searchParams);
+    if (next === "events") params.set("tab", "events");
+    else params.delete("tab");
+    setSearchParams(params, { replace: true });
+  }
+
+  const liveHref = `/logs/live${conversationId ? `?conversation=${encodeURIComponent(conversationId)}` : ""}`;
 
   async function openRun(id: string) {
     setRunLoading(true);
@@ -137,10 +140,10 @@ export default function AgentLogs() {
 
       <div className="toolbar">
         <div className="tabs tabs-inline" role="tablist">
-          <button type="button" role="tab" aria-selected={tab === "runs"} className={`tab ${tab === "runs" ? "active" : ""}`} onClick={() => setTab("runs")}>
+          <button type="button" role="tab" aria-selected={tab === "runs"} className={`tab ${tab === "runs" ? "active" : ""}`} onClick={() => selectTab("runs")}>
             {t("tab_runs")}
           </button>
-          <button type="button" role="tab" aria-selected={tab === "events"} className={`tab ${tab === "events" ? "active" : ""}`} onClick={() => setTab("events")}>
+          <button type="button" role="tab" aria-selected={tab === "events"} className={`tab ${tab === "events" ? "active" : ""}`} onClick={() => selectTab("events")}>
             {t("tab_events")}
           </button>
         </div>
@@ -210,45 +213,86 @@ export default function AgentLogs() {
         <section className="card">
           {!eventsLoaded ? (
             <Spinner label={t("loading")} />
-          ) : events.length === 0 ? (
-            <EmptyState title={t("logs_empty_events")} icon="📜" />
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>{t("log_time")}</th>
-                    <th>{t("log_contact")}</th>
-                    <th>{t("log_type")}</th>
-                    <th>{t("log_tool")}</th>
-                    <th>{t("log_payload")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {events.map((ev) => {
-                    const text = pretty(ev.payload);
+            <>
+              <LiveEventWorkflow events={events} runs={runs} fullPageHref={liveHref} />
+              {events.length === 0 ? (
+                <EmptyState title={t("logs_empty_events")} icon="📜" />
+              ) : (
+                <>
+              <div className="event-chart">
+                <div className="event-chart-head">
+                  <div>
+                    <div className="section-title">{t("logs_event_chart")}</div>
+                    <div className="muted small">{t("logs_event_chart_hint")}</div>
+                  </div>
+                  <span className="muted small">{t("logs_event_total", { total: formatNumber(events.length, lang) })}</span>
+                </div>
+                <div className="event-bars">
+                  {eventCounts.map((row) => {
+                    const active = typeFilter === row.type;
+                    const tone = eventTone(row.type);
                     return (
-                      <tr key={ev.id}>
-                        <td className="nowrap" title={formatDateTime(ev.created_at, lang)}>{timeAgo(ev.created_at, lang)}</td>
-                        <td>{ev.contact_name || "—"}</td>
-                        <td><Badge tone={EVENT_TONE[ev.type] ?? "gray"}>{ev.type}</Badge></td>
-                        <td className="nowrap"><span dir="ltr">{ev.tool_name || "—"}</span></td>
-                        <td className="payload-cell">
-                          {text ? (
-                            <details>
-                              <summary>{shortText(text.replace(/\s+/g, " "), 80)}</summary>
-                              <pre className="payload-pre" dir="ltr">{text}</pre>
-                            </details>
-                          ) : (
-                            <span className="muted">{t("log_no_payload")}</span>
-                          )}
-                        </td>
-                      </tr>
+                      <button
+                        type="button"
+                        key={row.type}
+                        className={`event-bar-row ${active ? "active" : ""}`}
+                        onClick={() => setTypeFilter(active ? "" : row.type)}
+                        aria-pressed={active}
+                        title={row.type}
+                      >
+                        <span className="event-bar-label"><Badge tone={tone}>{row.type}</Badge></span>
+                        <span className="event-bar-track">
+                          <span
+                            className={`event-bar-fill event-fill-${tone}`}
+                            style={{ width: `${row.count === 0 ? 0 : Math.max(4, Math.round((row.count / maxEventCount) * 100))}%` }}
+                          />
+                        </span>
+                        <span className="event-bar-count">{formatNumber(row.count, lang)}</span>
+                      </button>
                     );
                   })}
-                </tbody>
-              </table>
-            </div>
+                </div>
+              </div>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>{t("log_time")}</th>
+                      <th>{t("log_contact")}</th>
+                      <th>{t("log_type")}</th>
+                      <th>{t("log_tool")}</th>
+                      <th>{t("log_payload")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {events.map((ev) => {
+                      const text = pretty(ev.payload);
+                      return (
+                        <tr key={ev.id}>
+                          <td className="nowrap" title={formatDateTime(ev.created_at, lang)}>{timeAgo(ev.created_at, lang)}</td>
+                          <td>{ev.contact_name || "—"}</td>
+                          <td><Badge tone={eventTone(ev.type)}>{ev.type}</Badge></td>
+                          <td className="nowrap"><span dir="ltr">{ev.tool_name || "—"}</span></td>
+                          <td className="payload-cell">
+                            {text ? (
+                              <details>
+                                <summary>{shortText(text.replace(/\s+/g, " "), 80)}</summary>
+                                <pre className="payload-pre" dir="ltr">{text}</pre>
+                              </details>
+                            ) : (
+                              <span className="muted">{t("log_no_payload")}</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+                </>
+              )}
+            </>
           )}
         </section>
       )}
@@ -276,18 +320,21 @@ export default function AgentLogs() {
           {runDetail.events.length === 0 ? (
             <div className="muted small">{t("logs_empty_events")}</div>
           ) : (
-            <ol className="event-timeline">
-              {runDetail.events.map((ev) => (
-                <li key={ev.id}>
-                  <div className="event-head">
-                    <Badge tone={EVENT_TONE[ev.type] ?? "gray"}>{ev.type}</Badge>
-                    {ev.tool_name ? <span dir="ltr" className="event-tool">{ev.tool_name}</span> : null}
-                    <span className="muted small">{formatDateTime(ev.created_at, lang)}</span>
-                  </div>
-                  {pretty(ev.payload) ? <pre className="payload-pre" dir="ltr">{pretty(ev.payload)}</pre> : null}
-                </li>
-              ))}
-            </ol>
+            <>
+              <EventFlowGraph events={runDetail.events} />
+              <ol className="event-timeline">
+                {runDetail.events.map((ev) => (
+                  <li key={ev.id}>
+                    <div className="event-head">
+                      <Badge tone={eventTone(ev.type)}>{ev.type}</Badge>
+                      {ev.tool_name ? <span dir="ltr" className="event-tool">{ev.tool_name}</span> : null}
+                      <span className="muted small">{formatDateTime(ev.created_at, lang)}</span>
+                    </div>
+                    {pretty(ev.payload) ? <pre className="payload-pre" dir="ltr">{pretty(ev.payload)}</pre> : null}
+                  </li>
+                ))}
+              </ol>
+            </>
           )}
         </Modal>
       ) : null}

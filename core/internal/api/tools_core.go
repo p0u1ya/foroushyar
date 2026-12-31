@@ -32,6 +32,47 @@ func terr(status int, code, message string) error {
 	return &toolError{Status: status, Code: code, Message: message}
 }
 
+// pendingRunEvent is an event produced while a tool call executes. It is
+// buffered in the request context instead of being written to agent_events
+// immediately, then returned with the tool envelope so the agent can place it
+// in the run's logical trace. The agent streams the ordered trace back through
+// /internal/tools/run-events while the run is processing, and the worker
+// persists any missing tail at finalize (idempotent by run_seq).
+type pendingRunEvent struct {
+	Type     string          `json:"type"`
+	ToolName string          `json:"tool_name,omitempty"`
+	Payload  json.RawMessage `json:"payload"`
+	At       time.Time       `json:"at"`
+}
+
+type runEventCollector struct {
+	events []pendingRunEvent
+}
+
+func (c *runEventCollector) add(typ, tool string, raw []byte, at time.Time) {
+	c.events = append(c.events, pendingRunEvent{Type: typ, ToolName: tool, Payload: raw, At: at})
+}
+
+type runEventCtxKey struct{}
+
+func withRunEventCollector(ctx context.Context) context.Context {
+	return context.WithValue(ctx, runEventCtxKey{}, &runEventCollector{})
+}
+
+func runEventCollectorFrom(ctx context.Context) *runEventCollector {
+	c, _ := ctx.Value(runEventCtxKey{}).(*runEventCollector)
+	return c
+}
+
+// writeToolEvents writes the tool envelope plus any run events buffered during
+// the call, so the agent can preserve their logical order.
+func (s *Server) writeToolEvents(w http.ResponseWriter, ctx context.Context, body map[string]any, status int) {
+	if c := runEventCollectorFrom(ctx); c != nil && len(c.events) > 0 {
+		body["events"] = c.events
+	}
+	writeJSON(w, status, body)
+}
+
 func claimsFrom(ctx context.Context) auth.ToolClaims {
 	c, _ := ctx.Value(ctxToolClaim).(auth.ToolClaims)
 	return c
@@ -57,7 +98,14 @@ func (s *Server) middlewareToolAuth(next http.Handler) http.Handler {
 			toolErr(w, http.StatusUnauthorized, "unauthorized", "توکن ابزار نامعتبر یا منقضی است")
 			return
 		}
-		ctx := context.WithValue(r.Context(), ctxToolClaim, claims)
+		ctx := withRunEventCollector(r.Context())
+		ctx = context.WithValue(ctx, ctxToolClaim, claims)
+		// Live trace streaming is not a tool call: it must not consume the
+		// per-run tool budget or trip the tenant rate limit.
+		if r.URL.Path == "/internal/tools/run-events" {
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
 		// Rate limits: a per-run tool-call budget and a per-tenant per-minute cap.
 		pipe := s.rdb.Pipeline()
 		runKey := "fy:rl:run:" + claims.Rid
@@ -75,7 +123,10 @@ func (s *Server) middlewareToolAuth(next http.Handler) http.Handler {
 				"run_calls": runInc.Val(), "tenant_calls": tenantInc.Val(), "path": r.URL.Path,
 			})
 			s.metrics.toolCalls.WithLabelValues("rate_limit", "rejected").Inc()
-			toolErr(w, http.StatusTooManyRequests, "rate_limited", "سقف فراخوانی ابزار برای این گفتگو پر شده است")
+			s.writeToolEvents(w, ctx, map[string]any{
+				"ok":    false,
+				"error": apiError{Code: "rate_limited", Message: "سقف فراخوانی ابزار برای این گفتگو پر شده است"},
+			}, http.StatusTooManyRequests)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -87,6 +138,29 @@ func (s *Server) logEvent(ctx context.Context, businessID, conversationID, runID
 	if err != nil {
 		raw = []byte(`{}`)
 	}
+	at := s.now()
+	if c := runEventCollectorFrom(ctx); c != nil {
+		c.add(typ, tool, raw, at)
+		return
+	}
+	s.insertAgentEvent(ctx, businessID, conversationID, runID, typ, tool, raw, at)
+}
+
+// logEventAt stores one event with an explicit timestamp. Used by the worker
+// when flushing the agent's ordered trace so created_at reflects when each
+// step actually happened.
+func (s *Server) logEventAt(ctx context.Context, businessID, conversationID, runID, typ, tool string, payload any, at time.Time) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		raw = []byte(`{}`)
+	}
+	if at.IsZero() {
+		at = s.now()
+	}
+	s.insertAgentEvent(ctx, businessID, conversationID, runID, typ, tool, raw, at)
+}
+
+func (s *Server) insertAgentEvent(ctx context.Context, businessID, conversationID, runID, typ, tool string, raw []byte, at time.Time) {
 	var conv, run any
 	if conversationID != "" {
 		conv = conversationID
@@ -95,10 +169,114 @@ func (s *Server) logEvent(ctx context.Context, businessID, conversationID, runID
 		run = runID
 	}
 	if _, err := s.pool.Exec(ctx, `
-		INSERT INTO agent_events(business_id,conversation_id,run_id,type,tool_name,payload)
-		VALUES($1,$2,$3,$4,$5,$6::jsonb)`, businessID, conv, run, typ, tool, string(raw)); err != nil {
+		INSERT INTO agent_events(business_id,conversation_id,run_id,type,tool_name,payload,created_at)
+		VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)`, businessID, conv, run, typ, tool, string(raw), at); err != nil {
 		s.log.Warn("failed to write agent event", "error", err.Error(), "type", typ)
 	}
+}
+
+// logRunEventAt persists one ordered trace event at its logical position in
+// the run (run_seq). It is idempotent: an event already streamed live by the
+// agent (or already persisted by a previous finalize attempt) is left as-is.
+func (s *Server) logRunEventAt(ctx context.Context, businessID, conversationID, runID, typ, tool string, payload any, at time.Time, seq int) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		raw = []byte(`{}`)
+	}
+	if at.IsZero() {
+		at = s.now()
+	}
+	var conv, run any
+	if conversationID != "" {
+		conv = conversationID
+	}
+	if runID != "" {
+		run = runID
+	}
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO agent_events(business_id,conversation_id,run_id,type,tool_name,payload,created_at,run_seq)
+		VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8)
+		ON CONFLICT (run_id, run_seq) DO NOTHING`, businessID, conv, run, typ, tool, string(raw), at, seq); err != nil {
+		s.log.Warn("failed to write agent event", "error", err.Error(), "type", typ)
+	}
+}
+
+type streamRunEvent struct {
+	Seq      int             `json:"seq"`
+	Step     int             `json:"step,omitempty"`
+	Type     string          `json:"type"`
+	ToolName string          `json:"tool_name,omitempty"`
+	Payload  json.RawMessage `json:"payload"`
+	At       *time.Time      `json:"at,omitempty"`
+}
+
+type streamRunEventsRequest struct {
+	Events []streamRunEvent `json:"events"`
+}
+
+const maxStreamedRunEvents = 200
+
+// toolRunEvents receives incremental ordered run trace events from the agent
+// while a run is processing, so live logs stream steps as they happen instead
+// of waiting for finalize. Events are stored under the signed run claims and
+// ordered by run_seq; finalize fills only the missing tail.
+func (s *Server) toolRunEvents(w http.ResponseWriter, r *http.Request) {
+	c := claimsFrom(r.Context())
+	var req streamRunEventsRequest
+	if !decodeToolJSON(w, r, &req) {
+		return
+	}
+	if len(req.Events) == 0 {
+		toolOK(w, map[string]any{"stored": 0})
+		return
+	}
+	if len(req.Events) > maxStreamedRunEvents {
+		toolErr(w, http.StatusBadRequest, "bad_request", "too many run events")
+		return
+	}
+	stored := 0
+	lastAt := time.Time{}
+	for _, ev := range req.Events {
+		typ := strings.TrimSpace(ev.Type)
+		if typ == "" || len(typ) > 80 || ev.Seq < 0 || ev.Seq > 10000 {
+			continue
+		}
+		at := s.now()
+		if ev.At != nil && !ev.At.IsZero() {
+			at = *ev.At
+		}
+		if !lastAt.IsZero() && at.Before(lastAt) {
+			at = lastAt
+		}
+		lastAt = at
+		raw := ev.Payload
+		if len(raw) == 0 || !json.Valid(raw) {
+			raw = json.RawMessage(`{}`)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(raw, &payload); err != nil || payload == nil {
+			payload = map[string]any{}
+		}
+		if _, ok := payload["step"]; !ok {
+			payload["step"] = ev.Step
+		}
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			encoded = []byte(`{}`)
+		}
+		tag, err := s.pool.Exec(r.Context(), `
+			INSERT INTO agent_events(business_id,conversation_id,run_id,type,tool_name,payload,created_at,run_seq)
+			VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8)
+			ON CONFLICT (run_id, run_seq) DO NOTHING`,
+			c.Bid, c.Cid, c.Rid, typ, ev.ToolName, string(encoded), at, ev.Seq)
+		if err != nil {
+			s.log.Warn("failed to stream agent event", "error", err.Error(), "type", typ)
+			toolErr(w, http.StatusInternalServerError, "internal_error", "ذخیره رویدادهای اجرا ناموفق بود")
+			return
+		}
+		stored += int(tag.RowsAffected())
+	}
+	toolOK(w, map[string]any{"stored": stored})
 }
 
 func decodeToolJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -130,10 +308,16 @@ func (s *Server) writeToolResult(w http.ResponseWriter, ctx context.Context, c a
 		s.metrics.toolCalls.WithLabelValues(tool, "error").Inc()
 		var te *toolError
 		if errors.As(err, &te) {
-			toolErr(w, te.Status, te.Code, te.Message)
+			s.writeToolEvents(w, ctx, map[string]any{
+				"ok":    false,
+				"error": apiError{Code: te.Code, Message: te.Message},
+			}, te.Status)
 		} else {
 			s.log.Error("tool internal error", "tool", tool, "error", err.Error())
-			toolErr(w, http.StatusInternalServerError, "internal_error", "خطای داخلی ابزار")
+			s.writeToolEvents(w, ctx, map[string]any{
+				"ok":    false,
+				"error": apiError{Code: "internal_error", Message: "خطای داخلی ابزار"},
+			}, http.StatusInternalServerError)
 		}
 		return
 	}
@@ -141,7 +325,7 @@ func (s *Server) writeToolResult(w http.ResponseWriter, ctx context.Context, c a
 	payload["result"] = data
 	s.logEvent(ctx, c.Bid, c.Cid, c.Rid, "tool_call", tool, payload)
 	s.metrics.toolCalls.WithLabelValues(tool, "ok").Inc()
-	toolOK(w, data)
+	s.writeToolEvents(w, ctx, map[string]any{"ok": true, "data": data}, http.StatusOK)
 }
 
 // idempotent caches successful mutating tool results by (run, tool, args), so
