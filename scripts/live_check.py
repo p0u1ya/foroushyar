@@ -2,8 +2,8 @@
 """Live-demo check against a running ForoushYar stack with a real LLM.
 
 Sends one Persian price question through the public web chat, waits for the
-agent's reply (a slow provider such as Muse can take 15-120 s per model call,
-so the wait is generous), and verifies that:
+agent's reply (the wait is generous so slower OpenAI-compatible providers also
+finish), and verifies that:
 
 1. the reply quotes the product's real catalog price — the expected price is
    read from the owner catalog API, never hard-coded;

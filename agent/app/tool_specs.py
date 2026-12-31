@@ -9,9 +9,9 @@ Two schema sets exist:
 * ``TOOL_SPECS_FULL`` (the default, used in production) — detailed descriptions
   for strong models, all 15 tools sent on every call;
 * ``TOOL_SPECS_COMPACT`` — one-line descriptions, used only when
-  ``LLM_COMPACT_REQUESTS=true`` (the live demo through the local Muse proxy,
-  where large requests hit flood limits). ``app.tool_router`` sends only the
-  few compact tools relevant to the current step.
+  ``LLM_COMPACT_REQUESTS=true`` (an opt-in escape hatch for rate-limited
+  providers, where large requests are throttled or metered). ``app.tool_router``
+  sends only the few compact tools relevant to the current step.
 """
 from __future__ import annotations
 

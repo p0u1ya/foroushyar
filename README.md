@@ -194,8 +194,9 @@ Telegram webhook), put a tunnel or reverse proxy in front of the core and point 
 On first start the core runs migrations and seeds a demo tenant (*«سالن و فروشگاه نمونه فروش‌یار»*) with a catalog, a web
 channel, five conversations (one waiting for a discount approval, one handed off, one paid, one new, one lost) so the panel
 is useful immediately. The demo owner's password comes from `DEMO_OWNER_PASSWORD` — there is no built-in default and the
-core refuses to seed without it. The agent's default in `.env.example` is **Muse** through a local OpenAI-compatible proxy
-(see [Live demo with Muse](#live-demo-with-muse-real-llm)); set `LLM_PROVIDER=mock` for the deterministic offline policy.
+core refuses to seed without it. The agent's default in `.env.example` is a **real LLM** — DeepSeek (`deepseek-v4.1-flash-1017`) through an
+OpenAI-compatible endpoint (see [Live demo with a real LLM](#live-demo-with-a-real-llm-deepseek)); set
+`LLM_PROVIDER=mock` for the deterministic offline policy.
 
 ### Deployment safety
 
@@ -209,34 +210,39 @@ core refuses to seed without it. The agent's default in `.env.example` is **Muse
   `CREDENTIALS_KEY` plus a 24+ character `INTERNAL_API_TOKEN`, and still refuses `SEED_DEMO` and `PAYMENT_PROVIDER=test`;
   the agent refuses `LLM_PROVIDER=mock` and `STT_PROVIDER=mock`. `go test ./internal/config/` covers these rules.
 
-### Live demo with Muse (real LLM)
+### Live demo with a real LLM (DeepSeek)
 
-For testing and demos ForoushYar uses **Muse** served by a local OpenAI-compatible proxy on the host (port 8317). No code
-changes are needed: `.env.example` already carries this setup and `docker-compose.yml` passes it through.
+For testing and demos ForoushYar uses a **real LLM**: DeepSeek (`deepseek-v4.1-flash-1017`) through an
+OpenAI-compatible endpoint. Any other OpenAI-compatible endpoint works the same way (OpenAI, OpenRouter, Aval AI,
+Ollama, a host-local proxy) — set `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` in `.env`; `docker-compose.yml` passes
+them through and `.env.example` carries this setup.
 
 ```dotenv
 LLM_PROVIDER=openai
-LLM_BASE_URL=http://host.docker.internal:8317/v1   # use http://127.0.0.1:8317/v1 when the agent runs on the host
-LLM_MODEL=muse
-LLM_API_KEY=anything
+LLM_BASE_URL=https://api.prod.adaptionlabs.ai/api/v1   # any OpenAI-compatible endpoint
+LLM_MODEL=deepseek-v4.1-flash-1017
+LLM_API_KEY=...                                        # your provider key — never commit it
 LLM_TIMEOUT_SECONDS=300
-LLM_COMPACT_REQUESTS=false       # opt-in only (flood-limited proxies) — see below
+LLM_COMPACT_REQUESTS=false       # opt-in only (rate-limited providers) — see below
 AGENT_TIMEOUT=600s
 JOB_MAX_ATTEMPTS=2
 JOB_RETRY_BACKOFF=30s
 ```
 
-- `docker-compose.yml` adds `extra_hosts: ["host.docker.internal:host-gateway"]` to the agent, so the container reaches
-  the host proxy on Linux as well as Docker Desktop.
-- Muse answers in 15–120 s per call. The agent's HTTP timeout is 300 s (`LLM_TIMEOUT_SECONDS`), the core waits up to
+- For a **host-local** proxy (Ollama, vLLM, …), `docker-compose.yml` adds
+  `extra_hosts: ["host.docker.internal:host-gateway"]` to the agent, so the container reaches the host on Linux as well
+  as Docker Desktop; use `http://host.docker.internal:PORT/v1` as the base URL (`http://127.0.0.1:PORT/v1` when the
+  agent runs on the host).
+- DeepSeek Flash answers within seconds in our tests. The timeouts stay generous so slow providers still finish: the
+  agent's HTTP timeout is 300 s (`LLM_TIMEOUT_SECONDS`), the core waits up to
   `AGENT_TIMEOUT` (600 s) for one run, the stale-run reclaim window follows the agent timeout, and the HTTP client does
   one attempt per call (`retries=0`). An LLM error is never retried: the agent hands the conversation to a human after
   one attempt (`llm_error` decision), so the proxy is not hit again. `JOB_MAX_ATTEMPTS=2` / `JOB_RETRY_BACKOFF=30s` only
   cover infrastructure failures (agent service or database unreachable).
 - Tool calling stays enabled: the proxy returns standard OpenAI `tool_calls` and the deterministic reply guard runs on
   the final answer exactly as it does with the mock policy.
-- **Compact requests are an opt-in escape hatch (`LLM_COMPACT_REQUESTS=true`; `false` everywhere by default).** The local Muse
-  proxy hits flood limits on large requests, so in this mode every LLM request is kept under 8 KB:
+- **Compact requests are an opt-in escape hatch (`LLM_COMPACT_REQUESTS=true`; `false` everywhere by default).** Some
+  providers throttle or meter large requests, so in this mode every LLM request is kept under 8 KB:
   - system prompt compressed to the essentials (golden rules, discount-pending wording, handoff rule and a
     stay-on-shop/abuse rule preserved): 2.7 KB instead of 5.2 KB;
   - only the tools relevant to the current step are sent, with one-line descriptions (e.g. a price question sends
@@ -287,8 +293,8 @@ Or embed the widget on any page:
 then click *ثبت وبهوک*. For a real bot the webhook base must be public HTTPS: set `TELEGRAM_WEBHOOK_BASE_URL` (a tunnel or
 your domain) and `PUBLIC_BASE_URL` in `.env`. Each business has its own bot, its own token, and its own webhook secret.
 
-**Use a real LLM** — the default `.env.example` points at Muse on the host (see
-[Live demo with Muse](#live-demo-with-muse-real-llm)). Any other OpenAI-compatible endpoint works the same way: set
+**Use a real LLM** — the default `.env.example` points at a DeepSeek endpoint (see
+[Live demo with a real LLM](#live-demo-with-a-real-llm-deepseek)). Any other OpenAI-compatible endpoint works the same way: set
 `LLM_BASE_URL` (OpenAI, OpenRouter, Aval AI, Ollama, …), `LLM_API_KEY` and `LLM_MODEL`; add `STT_PROVIDER=openai` and
 `STT_API_KEY` for voice notes. The reply guard, fail-closed handoff and discount gate stay active regardless of the
 provider.
@@ -307,12 +313,13 @@ cp .env.example .env
 #            REDIS_URL=redis://localhost:6379/0, AGENT_SERVICE_URL=http://localhost:8000
 cd core && go run ./cmd/server
 
-# 2) agent (new terminal) — reads process environment only; on the host the
-#    Muse proxy is at 127.0.0.1:8317 (or set LLM_PROVIDER=mock to go offline)
+# 2) agent (new terminal) — reads process environment only
+#    (or set LLM_PROVIDER=mock to go offline)
 cd agent && python -m pip install -r requirements.txt
 INTERNAL_API_TOKEN='dev-only-internal-token-change-me-before-prod' \
-CORE_BASE_URL='http://localhost:8080' LLM_PROVIDER=openai LLM_BASE_URL='http://127.0.0.1:8317/v1' \
-LLM_MODEL=muse LLM_API_KEY=anything LLM_TIMEOUT_SECONDS=300 \
+CORE_BASE_URL='http://localhost:8080' LLM_PROVIDER=openai \
+LLM_BASE_URL='https://api.prod.adaptionlabs.ai/api/v1' \
+LLM_MODEL=deepseek-v4.1-flash-1017 LLM_API_KEY=... LLM_TIMEOUT_SECONDS=300 \
   uvicorn app.main:app --port 8000
 
 # 3) panel (new terminal) — Vite proxies /api to localhost:8080
@@ -444,7 +451,7 @@ reproducible without an API key. A real model will produce different drafts, and
 | End-to-end smoke | `python3 scripts/smoke.py` | 6 turns | one real conversation through the running stack: web chat → queue → worker → agent → tools → reply; price quote, completed run with `search_catalog` in its events, an above-cap discount that stays pending and undisclosed, then add-to-cart → order refused without delivery details → delivery saved → order placed with a payment link → stock reserved → owner cancels and stock returns |
 | Panel | `cd panel && npm run typecheck && npm test` | 33 tests | Persian formatting (digits, Toman, Jalali), i18n key completeness (static scan of every `t("…")` call), order status labels, Tehran week helpers (Saturday start, Jalali day labels, grouping), embed snippets, CSV template |
 | Contract | CI job `contract` | 58 paths / 65 operations | OpenAPI parses, no dangling `$ref`, every operation has responses |
-| Real-LLM agent check | `python scripts/live_agent_check.py` | 1 turn | Muse (or any OpenAI-compatible model) through the real orchestrator + guard against the in-memory tool contract: `search_catalog` called, reply quotes the catalog price, request sizes and tool names recorded per LLM call (compact mode must stay under 8 KB); JSON record |
+| Real-LLM agent check | `python scripts/live_agent_check.py` | 1 turn | DeepSeek (or any OpenAI-compatible model) through the real orchestrator + guard against the in-memory tool contract: `search_catalog` called, reply quotes the catalog price, request sizes and tool names recorded per LLM call (compact mode must stay under 8 KB); JSON record |
 | Live stack check | `python scripts/live_check.py` | 1 turn | running stack with a real model: Persian price question via web chat → reply quotes the real catalog price and the run log shows `search_catalog`; JSON record |
 | Docker smoke | CI job `docker` | — | prepares `.env` from the sample, `docker compose build`, `/healthz`, `/readyz`, panel HTML, then `scripts/smoke.py` with the CI demo password |
 
@@ -564,24 +571,24 @@ notifications: Telegram linking through the business bot (`/start <code>`), a JS
 orders, payments, flagged late payments, appointments, handoffs, pending discounts and dead-letter escalations —
 duplicated per event and rate-limited.
 
-**Live-demo phase — deployment safety and Muse.** All published compose ports bind to `127.0.0.1` (`BIND_HOST`);
+**Live-demo phase — deployment safety and the real-LLM demo.** All published compose ports bind to `127.0.0.1` (`BIND_HOST`);
 `docker-compose.yml` carries no secrets (`${VAR:?}` requires them from `.env`); the demo owner password is operator-set
 (`DEMO_OWNER_PASSWORD`, the seed refuses without it) and no demo credentials are shown in the panel; public mode
-(`APP_ENV` other than `development`) rejects placeholder or short secrets. The agent defaults to Muse through a local
-OpenAI-compatible proxy (`http://host.docker.internal:8317/v1`, `LLM_MODEL=muse`, `extra_hosts` for Linux) with a 300 s
+(`APP_ENV` other than `development`) rejects placeholder or short secrets. The agent defaults to a real LLM
+(`deepseek-v4.1-flash-1017` through an OpenAI-compatible endpoint, `extra_hosts` for host-local proxies) with a 300 s
 LLM timeout, a 600 s agent/job budget, 2 retries spaced 30 s and a reclaim window tied to the agent timeout; tool calling
 stays enabled. `scripts/live_agent_check.py` (real model through the real agent loop) and `scripts/live_check.py` (whole
 stack, web chat price question) record their results as JSON.
 
-**Opt-in request shrinking.** The local Muse proxy hit flood limits on large requests, so `LLM_COMPACT_REQUESTS=true`
+**Opt-in request shrinking.** Some providers throttle or meter large requests, so `LLM_COMPACT_REQUESTS=true`
 (off by default; kept as an escape hatch) shrinks every LLM request under 8 KB: the system prompt is compressed to the
 essentials (2.7 KB), `app/tool_router.py` sends only the tools relevant to the current step with one-line descriptions
 (2–9 schemas at the first step, narrowing to `handoff_to_human` alone as the flow finishes), and history is trimmed to
 the last 4 messages plus a one-line summary. Production keeps the full prompt, all 15 tools with full descriptions and
 the full history window. Independently of the mode, LLM provider errors are never retried: the agent hands off after one
 attempt (`llm_error` decision, HTTP 200 with `handoff=true`) instead of returning 503 and letting the queue re-run the
-message. Verified against the real Muse proxy: `scripts/live_agent_check.py` answered the Persian price question via
-`search_catalog` with requests of 3.6 KB and 4.2 KB (previously ~12.5 KB before history).
+message. Verified against the live model: `scripts/live_agent_check.py` answered the Persian price question via
+`search_catalog` with compact requests of 3.6 KB and 4.2 KB (previously ~12.5 KB before history).
 
 **Pre-LLM message gate — abuse, off-topic and noise.** A live demo message about a political event got a chatty reply
 that agreed with it, and childish profanity («کیر»، «کون») would have gone to the model and burned credit. The reply

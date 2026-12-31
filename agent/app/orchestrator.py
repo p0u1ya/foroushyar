@@ -3,8 +3,8 @@ escalation, reply guard and optional one-shot repair.
 
 Production mode (default, ``LLM_COMPACT_REQUESTS=false``) sends the full system
 prompt, all tool schemas and the full history window. Compact mode
-(``LLM_COMPACT_REQUESTS=true``, used only for the live demo through the local
-Muse proxy) keeps every LLM request under 8 KB: a compact system prompt, only
+(``LLM_COMPACT_REQUESTS=true``, an opt-in escape hatch for rate-limited
+providers) keeps every LLM request under 8 KB: a compact system prompt, only
 the tools relevant to the current step, and the last few history messages plus
 a one-line summary of older ones.
 

@@ -19,11 +19,13 @@
 #     refuses demo seeding, test payments and the sample secrets from
 #     .env.example.
 #
-# Live demo with Muse (local OpenAI-compatible proxy on the host):
-#   LLM_PROVIDER=openai, LLM_BASE_URL=http://host.docker.internal:8317/v1,
-#   LLM_MODEL=muse, LLM_API_KEY=anything. `extra_hosts` maps
-#   host.docker.internal to the host gateway on Linux as well. For offline
-#   runs and CI set LLM_PROVIDER=mock.
+# Live demo with a real LLM (DeepSeek through an OpenAI-compatible endpoint):
+#   LLM_PROVIDER=openai, LLM_BASE_URL=https://api.prod.adaptionlabs.ai/api/v1,
+#   LLM_MODEL=deepseek-v4.1-flash-1017, LLM_API_KEY=<your provider key>.
+# Any other OpenAI-compatible endpoint works the same way (OpenAI, OpenRouter,
+# Aval AI, Ollama, a host-local proxy). `extra_hosts` maps host.docker.internal
+# to the host gateway on Linux as well, for host-local proxies. For offline
+# runs and CI set LLM_PROVIDER=mock.
 
 name: foroushyar
 
@@ -82,7 +84,7 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
       PANEL_BASE_URL: ${PANEL_BASE_URL:-http://localhost:3000}
       AGENT_SERVICE_URL: http://agent:8000
-      # Slow LLM providers (Muse: 15-120s per call) need a generous agent budget.
+      # Slow LLM providers need a generous agent budget.
       AGENT_TIMEOUT: ${AGENT_TIMEOUT:-600s}
       # Few, spaced retries: one slow call should finish rather than be re-run.
       JOB_MAX_ATTEMPTS: ${JOB_MAX_ATTEMPTS:-2}
@@ -116,26 +118,28 @@ services:
     build:
       context: ./agent
     restart: unless-stopped
-    # Lets the container reach a proxy running on the host (e.g. Muse on
-    # 127.0.0.1:8317) through http://host.docker.internal:8317, on Linux too.
+    # Lets the container reach a proxy running on the host (e.g. Ollama or a
+    # local vLLM proxy on 127.0.0.1) through http://host.docker.internal, on Linux too.
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
       APP_ENV: ${APP_ENV:-development}
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?set INTERNAL_API_TOKEN in .env}
       CORE_BASE_URL: http://core:8080
-      # Default for the live demo: Muse through a local OpenAI-compatible proxy
-      # on the host. Use LLM_PROVIDER=mock for offline runs, CI and evals.
+      # Default for the live demo: DeepSeek through an OpenAI-compatible
+      # endpoint (set your LLM_API_KEY in .env). Use LLM_PROVIDER=mock for
+      # offline runs, CI and evals.
       LLM_PROVIDER: ${LLM_PROVIDER:-openai}
-      LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:8317/v1}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.prod.adaptionlabs.ai/api/v1}
       LLM_API_KEY: ${LLM_API_KEY:-anything}
-      LLM_MODEL: ${LLM_MODEL:-muse}
-      # Muse answers in 15-120s per call; keep the HTTP timeout at 300s+.
+      LLM_MODEL: ${LLM_MODEL:-deepseek-v4.1-flash-1017}
+      # Keep the HTTP timeout generous so slow providers finish; a short
+      # timeout only produces wasted, duplicated calls.
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-300}
       LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.2}
-      # Demo/test only: shrink every LLM request (< 8 KB) for the local Muse
-      # proxy. Default false = production behaviour (full prompt, all tools,
-      # full history). Set LLM_COMPACT_REQUESTS=true in .env for the demo.
+      # Demo/test only: shrink every LLM request (< 8 KB) for rate-limited
+      # providers. Default false = production behaviour (full prompt, all
+      # tools, full history).
       LLM_COMPACT_REQUESTS: ${LLM_COMPACT_REQUESTS:-false}
       # `none` | `openai` (Whisper-compatible) | `mock`
       STT_PROVIDER: ${STT_PROVIDER:-none}

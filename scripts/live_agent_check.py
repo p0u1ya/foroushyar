@@ -3,9 +3,9 @@
 
 Runs the real orchestrator (tool loop + reply guard) with the OpenAI-compatible
 provider against the in-memory emulation of the core tool API
-(agent/tests/fakes.py). Use it to verify that the configured model (e.g. Muse)
-answers a Persian price question through tool calling before the full stack is
-up.
+(agent/tests/fakes.py). Use it to verify that the configured model (e.g.
+DeepSeek) answers a Persian price question through tool calling before the full
+stack is up.
 
 LLM settings are read from the environment, falling back to the repository
 `.env` when a variable is not set. The container address
@@ -64,11 +64,13 @@ def main() -> int:
     if provider_name != "openai":
         print(f"live check needs LLM_PROVIDER=openai (got {provider_name!r}); set it in .env or the environment.")
         return 2
-    base = (os.environ.get("LLM_BASE_URL") or "http://127.0.0.1:8317/v1").replace("host.docker.internal", "127.0.0.1")
+    base = (os.environ.get("LLM_BASE_URL") or "https://api.prod.adaptionlabs.ai/api/v1").replace("host.docker.internal", "127.0.0.1")
     os.environ["LLM_PROVIDER"] = "openai"
     os.environ["LLM_BASE_URL"] = base
-    os.environ.setdefault("LLM_MODEL", "muse")
-    os.environ.setdefault("LLM_API_KEY", "anything")
+    os.environ.setdefault("LLM_MODEL", "deepseek-v4.1-flash-1017")
+    if not (os.environ.get("LLM_API_KEY") or "").strip():
+        print("LLM_API_KEY is not set; add your provider key to .env.")
+        return 2
     os.environ.setdefault("INTERNAL_API_TOKEN", "live-check")
     os.environ.setdefault("APP_ENV", "development")
 

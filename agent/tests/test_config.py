@@ -1,4 +1,4 @@
-"""Configuration defaults for slow, real LLM providers (Muse answers in 15-120s)."""
+"""Configuration defaults for real LLM providers (generous timeouts)."""
 from __future__ import annotations
 
 from app.config import Settings
@@ -17,15 +17,15 @@ def test_openai_provider_uses_the_configured_timeout_and_keeps_tool_calling(monk
     monkeypatch.delenv("LLM_TIMEOUT_SECONDS", raising=False)
     monkeypatch.setenv("LLM_PROVIDER", "openai")
     monkeypatch.setenv("LLM_API_KEY", "anything")
-    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:8317/v1")
-    monkeypatch.setenv("LLM_MODEL", "muse")
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.prod.adaptionlabs.ai/api/v1")
+    monkeypatch.setenv("LLM_MODEL", "deepseek-v4.1-flash-1017")
     settings = Settings.from_env()
     settings.validate()
     provider = OpenAICompatibleProvider(settings)
     try:
         # One client timeout for connect/read/write/pool: long enough for a 120s answer.
         assert provider._client.timeout.read == 300.0
-        assert provider.model == "muse"
+        assert provider.model == "deepseek-v4.1-flash-1017"
     finally:
         provider.close()
 

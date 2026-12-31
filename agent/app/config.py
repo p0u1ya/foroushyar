@@ -20,7 +20,7 @@ class Settings:
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
-    llm_timeout_seconds: float = 300.0  # Muse-style providers can take 15-120s per call
+    llm_timeout_seconds: float = 300.0  # generous so slow real-LLM providers finish; never retried
     llm_temperature: float = 0.2
     stt_provider: str = "none"  # none | openai | mock
     stt_base_url: str = "https://api.openai.com/v1"

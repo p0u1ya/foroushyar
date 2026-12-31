@@ -1,8 +1,8 @@
 """Pick only the tools relevant to the current step of a conversation.
 
-Used only in compact mode (``LLM_COMPACT_REQUESTS=true``, the live demo through
-the local Muse proxy where large requests hit flood limits). Production sends
-all tools with full descriptions on every call.
+Used only in compact mode (``LLM_COMPACT_REQUESTS=true``, an opt-in escape
+hatch for rate-limited providers where large requests are throttled).
+Production sends all tools with full descriptions on every call.
 
 In compact mode requests stay small:
 

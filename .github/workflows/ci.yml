@@ -187,8 +187,9 @@ jobs:
       - uses: actions/checkout@v4
 
       # Compose carries no built-in secrets: CI starts from the sample .env with
-      # its own demo password and the deterministic mock LLM (Muse is not
-      # reachable from the runner).
+      # its own demo password and the deterministic mock LLM (no network or API
+      # key needed; real providers are only exercised by the manual live-eval
+      # workflow).
       - name: Prepare CI env
         run: |
           cp .env.example .env
