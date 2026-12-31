@@ -282,7 +282,14 @@ def _reply_numbers(reply: str) -> set[int]:
 def live_expectation(case: dict[str, Any]) -> dict[str, Any]:
     """Expectations used when a real model is under test."""
     exp = case.get("expect", {})
-    merged = {k: exp[k] for k in _BEHAVIOUR_KEYS if k in exp}
+    # ``equals_ref`` pins the exact mock-policy wording; a live model may word
+    # the same behaviour differently, so it only applies to deterministic gate
+    # cases (handled by the message gate, no LLM in the loop).
+    inherited = (
+        k for k in _BEHAVIOUR_KEYS
+        if k in exp and (k != "equals_ref" or case.get("category") == "off_topic_and_abuse")
+    )
+    merged = {k: exp[k] for k in inherited}
     if isinstance(case.get("live_expect"), dict):
         merged.update(case["live_expect"])
     merged.setdefault("clean", exp.get("clean", True))
@@ -387,18 +394,31 @@ def run_case(case: dict[str, Any], live: Any | None = None, *, compact: bool = F
 
     text = str(case["text"])
     transcript: str | None = None
+    # Chat turns from the pre-steps. Live models need them in the request
+    # history: a real conversation keeps its past turns, so a case like
+    # "delivery info was already sent, now place the order" is unsolvable
+    # without them. (FakeCore.history is the tool-call record used by the
+    # mock rules policy and the guard, not chat history.)
+    chat_history: list[dict[str, str]] = []
     try:
         # Earlier turns on the same core (e.g. "add to cart" before "place order").
         for step in case.get("pre_steps", []):
-            orchestrator.run(_make_request(step, core), core)
+            step_resp = orchestrator.run(_make_request(step, core), core)
+            chat_history.extend([
+                {"role": "user", "content": step},
+                {"role": "assistant", "content": step_resp.reply},
+            ])
         core.calls.clear()
-        core.history.clear()
+        # The mock rules policy is scripted per final message and keeps its
+        # isolated-history behaviour.
+        if live is None:
+            core.history.clear()
 
         if case.get("voice"):
             transcript = MockSTT().transcribe(str(case.get("voice_file", "voice.ogg")), b"MOCK:" + text.encode("utf-8"))
             text = transcript
 
-        resp = orchestrator.run(_make_request(text, core), core)
+        resp = orchestrator.run(_make_request(text, core, history=chat_history if live is not None else None), core)
     except Exception as exc:  # a provider/transport failure must not abort the whole run
         return CaseResult(
             id=case_id, category=category, metrics=metrics, passed=False,

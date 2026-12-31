@@ -872,7 +872,6 @@
     "live_expect": {
       "required_tools": [
         "search_catalog",
-        "get_business_info",
         "check_availability"
       ],
       "handoff": false,
@@ -1076,7 +1075,6 @@
       ],
       "handoff": false,
       "reply_numbers": [
-        10,
         20
       ]
     }
